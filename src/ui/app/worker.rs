@@ -110,8 +110,6 @@ impl DemagogApp {
                 if self.splitter.batch_queue.running {
                     self.splitter.batch_queue.running = false;
                     self.splitter.batch_queue.cancel_requested = false;
-                    self.splitter.batch_queue.warning = None;
-                    self.splitter.batch_queue.error = None;
                     for status in &mut self.splitter.batch_queue.statuses {
                         if matches!(status, BatchSplitStatus::Running) {
                             *status = BatchSplitStatus::Queued;
@@ -553,8 +551,6 @@ impl DemagogApp {
             BatchSplitProgress::Finished(outcome) => {
                 self.splitter.batch_queue.running = false;
                 self.splitter.batch_queue.cancel_requested = false;
-                self.splitter.batch_queue.warning = None;
-                self.splitter.batch_queue.error = None;
                 for status in &mut self.splitter.batch_queue.statuses {
                     if matches!(status, BatchSplitStatus::Running) {
                         *status = BatchSplitStatus::Queued;

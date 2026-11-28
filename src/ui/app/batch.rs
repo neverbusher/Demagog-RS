@@ -128,6 +128,7 @@ pub(super) fn restore_queue(entries: &[BatchQueueEntry]) -> (Vec<BatchItem>, usi
 }
 
 pub(super) fn collect_books_recursive(dir: &Path, exclude: Option<&Path>) -> Vec<PathBuf> {
+    let exclude = exclude.filter(|ex| *ex != dir && ex.starts_with(dir));
     let mut books = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
@@ -459,6 +460,47 @@ impl DemagogApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recursive_scan_keeps_selected_folder_inside_output_parent() {
+        let root = std::env::temp_dir().join(format!(
+            "demagog-scan-output-parent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let selected = root.join("input").join("Автор");
+        std::fs::create_dir_all(selected.join("Цикл")).unwrap();
+        let book = selected.join("Цикл").join("book.txt");
+        std::fs::write(&book, "Текст.").unwrap();
+
+        let books = collect_books_recursive(&selected, Some(&root.join("input")));
+
+        assert_eq!(books, vec![book]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recursive_scan_keeps_selected_folder_when_output_is_the_same_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "demagog-scan-output-same-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let book = root.join("book.txt");
+        std::fs::write(&book, "Текст.").unwrap();
+
+        let books = collect_books_recursive(&root, Some(&root));
+
+        assert_eq!(books, vec![book]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn batch_setup_error_only_reports_failed_results() {

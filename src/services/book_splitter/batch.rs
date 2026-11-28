@@ -148,6 +148,11 @@ fn split_one_book(
     confirm_large_export: Option<&dyn Fn(usize) -> bool>,
 ) -> AppResult<BatchSplitFileResult> {
     let doc = reader.read_document_with_cancel(&input.path, cancel)?;
+    let has_non_toc_method =
+        config.by_size || config.by_keywords || config.by_blank_lines || config.by_all_caps;
+    if config.by_toc && !has_non_toc_method && doc.headings.is_empty() {
+        return Err(AppError::invalid_data("В этой книге нет структуры глав"));
+    }
     let parts = split_book_with_cancel(&doc.raw_text, &doc.headings, config, cancel)?;
     if parts.is_empty() {
         return Err(AppError::invalid_data("Книга пуста"));
@@ -160,11 +165,7 @@ fn split_one_book(
         .output_dir
         .as_ref()
         .ok_or_else(|| AppError::invalid_data("Не выбрана папка назначения"))?;
-    let dir = if config.subfolder {
-        unique_book_dir(base, &source_name, used_dirs)
-    } else {
-        base.clone()
-    };
+    let dir = book_output_dir(base, input, config, used_dirs);
     let summary = export_parts_to_with_cancel(&parts, config, &source_name, &dir, used, cancel)?;
     Ok(BatchSplitFileResult {
         saved: summary.saved,
@@ -172,11 +173,30 @@ fn split_one_book(
     })
 }
 
-pub(crate) fn unique_book_dir(
+pub(crate) fn book_output_dir(
     base: &Path,
-    source_name: &str,
+    input: &BatchInput,
+    config: &SplitConfig,
     used_dirs: &mut HashSet<String>,
 ) -> PathBuf {
+    let relative = input
+        .path
+        .strip_prefix(&input.base_dir)
+        .unwrap_or_else(|_| Path::new(input.path.file_name().unwrap_or_default()));
+    let relative_parent = relative.parent().unwrap_or(Path::new(""));
+    let target_base = if relative_parent.as_os_str().is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(relative_parent)
+    };
+    if config.subfolder {
+        unique_book_dir(&target_base, &output_stem(&input.path), used_dirs)
+    } else {
+        target_base
+    }
+}
+
+fn unique_book_dir(base: &Path, source_name: &str, used_dirs: &mut HashSet<String>) -> PathBuf {
     let stem = sanitize_file_name(source_name);
     let mut candidate = base.join(&stem);
     let mut suffix = 2;
@@ -266,6 +286,80 @@ mod tests {
         let failure = expect_failure(&error, FailureKind::InvalidData);
         assert_eq!(failure.message, "Книга пуста");
         assert_eq!(error.to_string(), failure.message);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn toc_only_batch_reports_missing_headings_per_file() {
+        use std::sync::mpsc;
+
+        let root = temp_dir("toc-only-batch");
+        let fb2 = root.join("structured.fb2");
+        std::fs::write(
+            &fb2,
+            r#"<FictionBook><body><section><title><p>Глава 1</p></title><p>Текст первой главы.</p></section><section><title><p>Глава 2</p></title><p>Текст второй главы.</p></section></body></FictionBook>"#,
+        )
+        .unwrap();
+        let txt = root.join("plain.txt");
+        std::fs::write(&txt, "Просто текст.").unwrap();
+        let out = root.join("out");
+        let split_config = SplitConfig {
+            by_toc: true,
+            by_size: false,
+            by_keywords: false,
+            by_blank_lines: false,
+            by_all_caps: false,
+            output_dir: Some(out.clone()),
+            subfolder: false,
+            template: "%FirstLine%".to_string(),
+            add_number: false,
+            ..Default::default()
+        };
+        let inputs = vec![
+            BatchInput {
+                path: fb2,
+                base_dir: root.clone(),
+            },
+            BatchInput {
+                path: txt,
+                base_dir: root.clone(),
+            },
+        ];
+        let (tx, rx) = mpsc::channel();
+
+        let outcome = run_split_batch(
+            &inputs,
+            &CompositeBookReader::new(),
+            &split_config,
+            None,
+            Some(&tx),
+        );
+        drop(tx);
+        let messages: Vec<_> = rx.iter().collect();
+
+        assert_eq!(
+            outcome,
+            BatchOutcome::Completed(BatchCounts {
+                succeeded: 1,
+                failed: 1,
+            })
+        );
+        assert!(out.join("Глава 1.txt").exists());
+        assert!(out.join("Глава 2.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(out.join("Глава 1.txt")).unwrap(),
+            "Глава 1\nТекст первой главы."
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("Глава 2.txt")).unwrap(),
+            "Глава 2\nТекст второй главы."
+        );
+        assert!(!out.join("Просто текст.txt").exists());
+        assert!(messages.iter().any(|message| matches!(
+            message,
+            BatchSplitProgress::FileFinished { index: 1, result }
+                if result.errors.iter().any(|error| error.to_string().contains("нет структуры глав"))
+        )));
         let _ = std::fs::remove_dir_all(&root);
     }
 

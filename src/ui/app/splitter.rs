@@ -26,8 +26,6 @@ pub(super) struct BatchQueueState {
     pub running: bool,
     pub summary: Option<BatchOutcome>,
     pub cancel_requested: bool,
-    pub error: Option<String>,
-    pub warning: Option<String>,
 }
 
 impl BatchQueueState {
@@ -42,14 +40,29 @@ impl BatchQueueState {
         }
     }
 
+    pub(super) fn add_folder_files(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        base: &Path,
+    ) {
+        for path in paths {
+            if !can_read_book(&path) || self.files.iter().any(|file| file.path == path) {
+                continue;
+            }
+            self.files.push(BatchInput {
+                path,
+                base_dir: base.to_path_buf(),
+            });
+            self.statuses.push(BatchSplitStatus::Queued);
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         self.files.clear();
         self.statuses.clear();
         self.running = false;
         self.summary = None;
         self.cancel_requested = false;
-        self.error = None;
-        self.warning = None;
     }
 
     pub(super) fn can_start(&self, is_busy: bool, output_dir_set: bool) -> bool {
@@ -106,6 +119,15 @@ impl SplitterState {
         self.mode = SplitterMode::Batch;
     }
 
+    pub(super) fn add_folder_files(
+        &mut self,
+        paths: impl IntoIterator<Item = PathBuf>,
+        base: &Path,
+    ) {
+        self.batch_queue.add_folder_files(paths, base);
+        self.mode = SplitterMode::Batch;
+    }
+
     pub(super) fn reset_preview(&mut self) {
         self.preview.clear();
         self.names.clear();
@@ -119,7 +141,7 @@ impl DemagogApp {
         self.show_splitter_mode_switch(ui);
         match self.splitter.mode {
             SplitterMode::Single => self.show_splitter_single(ui, theme),
-            SplitterMode::Batch => self.show_splitter_batch_menu(ui, theme),
+            SplitterMode::Batch => self.show_splitter_batch_menu(ui),
         }
     }
 
@@ -132,9 +154,6 @@ impl DemagogApp {
                 ui.radio_value(&mut selected, SplitterMode::Batch, "Пакет");
             });
         });
-        if self.worker.is_busy {
-            ui.weak("Переключение режима доступно после завершения работы.");
-        }
         if selected != self.splitter.mode {
             self.splitter.mode = selected;
         }
@@ -289,14 +308,17 @@ impl DemagogApp {
                     ui.label("");
                     ui.end_row();
 
-                    let toc_available = !self.editor.document.headings.is_empty();
+                    let toc_available = self.splitter.mode == SplitterMode::Batch
+                        || !self.editor.document.headings.is_empty();
                     changed |= ui
                         .add_enabled_ui(toc_available, |ui| {
                             ui.checkbox(&mut self.settings.split.by_toc, "По оглавлению (FB2/EPUB)")
                         })
                         .inner
                         .changed();
-                    if toc_available {
+                    if self.splitter.mode == SplitterMode::Batch {
+                        ui.weak("Применяется к FB2/EPUB в очереди");
+                    } else if toc_available {
                         ui.label("");
                     } else {
                         ui.label(RichText::new("В этой книге нет структуры глав").weak());

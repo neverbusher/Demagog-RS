@@ -333,27 +333,35 @@ impl DemagogApp {
             );
 
             let font = self.settings.ui_font_size;
-            let estimate = counters.chars().count() as f32 * font * 0.6
-                + self.view.status_line.chars().count() as f32 * font * 0.6
-                + if self.worker.dic_load_errors.is_empty() {
-                    0.0
-                } else {
-                    140.0
-                }
-                + if self.worker.is_busy { 300.0 } else { 40.0 };
-            // Wrap only when the row is actually tight; otherwise keep the
-            // status and counters on a single line.
-            if ui.available_width() < estimate {
+            let counters_width = counters.chars().count() as f32 * font * 0.6;
+            let compact = ui.available_width() < counters_width + font * 18.0;
+            if compact {
                 ui.vertical(|ui| {
                     self.show_status_left(ui, theme);
                     self.show_status_counters(ui, theme, &counters);
                 });
             } else {
+                let row_height = ui.spacing().interact_size.y;
+                let errors_width = if self.worker.dic_load_errors.is_empty() {
+                    0.0
+                } else {
+                    font * 8.0
+                };
+                let counters_slot =
+                    (counters_width + font * 2.0 + errors_width).min(ui.available_width());
+                let status_width =
+                    (ui.available_width() - counters_slot - ui.spacing().item_spacing.x).max(0.0);
                 ui.horizontal(|ui| {
-                    self.show_status_left(ui, theme);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.show_status_counters(ui, theme, &counters);
-                    });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(status_width, row_height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| self.show_status_left(ui, theme),
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(counters_slot, row_height),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| self.show_status_counters(ui, theme, &counters),
+                    );
                 });
             }
         });
@@ -691,14 +699,6 @@ impl DemagogApp {
                 );
             });
             ui.separator();
-            if self.worker.is_busy {
-                ui.label(
-                    RichText::new("Идёт обработка — текст временно доступен только для чтения.")
-                        .weak(),
-                );
-                ui.add_space(4.0);
-            }
-
             match self.view.active_tab {
                 ActiveTab::RawText => self.show_raw_text_tab(ui),
                 ActiveTab::ProcessedText => self.show_processed_text_tab(ui, theme),

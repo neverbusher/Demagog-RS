@@ -10,19 +10,13 @@ use crate::services::book_splitter::{
 
 impl DemagogApp {
     /// Пакетное меню — очередь книг, статусы, запуск пакетной нарезки.
-    pub(super) fn show_splitter_batch_menu(&mut self, ui: &mut egui::Ui, theme: ThemeMode) {
+    pub(super) fn show_splitter_batch_menu(&mut self, ui: &mut egui::Ui) {
         let changed = self.show_splitter_settings(ui);
         self.persist_split_change(ui, changed);
-        if changed {
-            self.splitter.batch_queue.warning = None;
-            if validate_config(&self.settings.split).is_ok() {
-                self.splitter.batch_queue.error = None;
-            }
-        }
-        self.show_batch_queue_section(ui, theme);
+        self.show_batch_queue_section(ui);
     }
 
-    fn show_batch_queue_section(&mut self, ui: &mut egui::Ui, theme: ThemeMode) {
+    fn show_batch_queue_section(&mut self, ui: &mut egui::Ui) {
         ui.label("Пакетная нарезка");
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -43,6 +37,21 @@ impl DemagogApp {
             }
             if ui
                 .add_enabled(
+                    !self.worker.is_busy,
+                    egui::Button::new("📁 Добавить папку…"),
+                )
+                .on_hover_text("Добавить все книги из папки и подпапок")
+                .clicked()
+                && let Some(dir) = rfd::FileDialog::new().pick_folder()
+            {
+                let books = super::batch::collect_books_recursive(
+                    &dir,
+                    self.settings.split.output_dir.as_deref(),
+                );
+                self.splitter.add_folder_files(books, &dir);
+            }
+            if ui
+                .add_enabled(
                     !self.splitter.batch_queue.running
                         && !self.splitter.batch_queue.files.is_empty(),
                     egui::Button::new("🗑 Очистить"),
@@ -60,126 +69,173 @@ impl DemagogApp {
             };
             ui.label(hint);
         }
-        ScrollArea::vertical()
-            .id_salt("splitter_batch_queue")
-            .max_height(180.0)
-            .show(ui, |ui| {
-                for (index, status) in self.splitter.batch_queue.statuses.iter().enumerate() {
-                    let (icon, detail) = match status {
-                        BatchSplitStatus::Queued => ("⏳", String::new()),
-                        BatchSplitStatus::Running => ("⚙", "нарезка…".to_string()),
-                        BatchSplitStatus::Done(parts) => ("✅", format!("{parts} частей")),
-                        BatchSplitStatus::Partial { saved, error } => {
-                            ("⚠", format!("сохранено {saved} частей; {error}"))
+        let footer_height = batch_footer_height(ui);
+        egui::Panel::bottom("splitter_batch_controls")
+            .exact_size(footer_height)
+            .show_inside(ui, |ui| {
+                let total = self.splitter.batch_queue.statuses.len();
+                let done = self.splitter.batch_queue.done_count()
+                    + self.splitter.batch_queue.failed_count();
+                ui.horizontal(|ui| {
+                    if self.splitter.batch_queue.running {
+                        let label = if self.splitter.batch_queue.cancel_requested {
+                            "⏹ Отмена…"
+                        } else {
+                            "⏹ Отмена"
+                        };
+                        if ui
+                            .add_enabled(
+                                !self.splitter.batch_queue.cancel_requested,
+                                egui::Button::new(label),
+                            )
+                            .clicked()
+                        {
+                            self.splitter.batch_queue.cancel_requested = true;
+                            self.set_status(
+                                StatusLevel::Warning,
+                                "Отмена запрошена; ожидаем безопасной остановки…".to_string(),
+                            );
+                            if let Some(flag) = &self.worker.cancel_flag {
+                                flag.store(true, Ordering::Relaxed);
+                            }
                         }
-                    };
-                    let name = self.splitter.batch_queue.display_name(index);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(icon);
-                        ui.label(name);
-                        if !detail.is_empty() {
-                            ui.label(RichText::new(detail).small().weak());
-                        }
-                    });
-                }
-            });
-        let total = self.splitter.batch_queue.statuses.len();
-        if self.splitter.batch_queue.running && total > 0 {
-            let done =
-                self.splitter.batch_queue.done_count() + self.splitter.batch_queue.failed_count();
-            ui.add(
-                egui::ProgressBar::new(done as f32 / total as f32).text(format!("{done}/{total}")),
-            );
-        }
-        ui.horizontal_wrapped(|ui| {
-            if self.splitter.batch_queue.running {
-                let label = if self.splitter.batch_queue.cancel_requested {
-                    "⏹ Отмена…"
-                } else {
-                    "⏹ Отмена"
-                };
-                if ui
-                    .add_enabled(
-                        !self.splitter.batch_queue.cancel_requested,
-                        egui::Button::new(label),
-                    )
-                    .clicked()
-                {
-                    self.splitter.batch_queue.cancel_requested = true;
-                    self.splitter.batch_queue.warning =
-                        Some("Отмена запрошена; ожидаем безопасной остановки…".to_string());
-                    if let Some(flag) = &self.worker.cancel_flag {
-                        flag.store(true, Ordering::Relaxed);
+                    } else if ui
+                        .add_enabled(
+                            self.splitter.batch_queue.can_start(
+                                self.worker.is_busy,
+                                self.settings.split.output_dir.is_some(),
+                            ),
+                            egui::Button::new("▶ Нарезать пакет"),
+                        )
+                        .on_disabled_hover_text("Добавьте файлы и выберите папку назначения")
+                        .clicked()
+                    {
+                        self.start_batch_split(ui.ctx().clone());
                     }
-                }
-            } else if ui
-                .add_enabled(
-                    self.splitter.batch_queue.can_start(
-                        self.worker.is_busy,
-                        self.settings.split.output_dir.is_some(),
-                    ),
-                    egui::Button::new("▶ Нарезать пакет"),
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::ProgressBar::new(if total == 0 {
+                                0.0
+                            } else {
+                                done as f32 / total as f32
+                            })
+                            .desired_width(180.0)
+                            .text(format!("{done}/{total}")),
+                        );
+                    });
+                });
+            });
+        ui.scope(|ui| {
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            ScrollArea::vertical()
+                .id_salt("splitter_batch_queue")
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(
+                    egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
                 )
-                .on_disabled_hover_text("Добавьте файлы и выберите папку назначения")
-                .clicked()
-            {
-                self.start_batch_split(ui.ctx().clone());
-            }
-            if let Some(outcome) = self.splitter.batch_queue.summary {
-                let counts = outcome.counts();
-                let text = if outcome.is_cancelled() {
-                    format!(
-                        "Отменено: книг {}, ошибок {}",
-                        counts.succeeded, counts.failed
-                    )
-                } else {
-                    format!(
-                        "Готово: книг {}, ошибок: {}",
-                        counts.succeeded, counts.failed
-                    )
-                };
-                ui.label(RichText::new(text).strong());
-            }
+                .show_viewport(ui, |ui, viewport| {
+                    let row_width = viewport.width().min(ui.clip_rect().width());
+                    for (index, status) in self.splitter.batch_queue.statuses.iter().enumerate() {
+                        let (icon, detail) = match status {
+                            BatchSplitStatus::Queued => ("⏳", "в очереди".to_string()),
+                            BatchSplitStatus::Running => ("⚙", "нарезка…".to_string()),
+                            BatchSplitStatus::Done(parts) => ("✅", format!("{parts} частей")),
+                            BatchSplitStatus::Partial { saved, .. } => {
+                                ("⚠", format!("{saved} частей; ошибка"))
+                            }
+                        };
+                        let name = self.splitter.batch_queue.display_name(index);
+                        let full_path = self.splitter.batch_queue.files[index]
+                            .path
+                            .display()
+                            .to_string();
+                        let row_height = ui.spacing().interact_size.y;
+                        let icon_width = 24.0;
+                        let result_width = 160.0;
+                        let spacing = ui.spacing().item_spacing.x;
+                        let name_width =
+                            (row_width - icon_width - result_width - spacing * 2.0).max(80.0);
+                        ui.horizontal(|ui| {
+                            ui.set_width(row_width);
+                            ui.add_sized([icon_width, row_height], egui::Label::new(icon));
+                            let name_response = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(name_width, row_height),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(name)
+                                                .truncate()
+                                                .halign(egui::Align::Min),
+                                        )
+                                    },
+                                )
+                                .inner;
+                            name_response.on_hover_text(full_path);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let result_response = ui
+                                        .allocate_ui_with_layout(
+                                            egui::vec2(result_width, row_height),
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(detail).small().weak(),
+                                                    )
+                                                    .halign(egui::Align::Max)
+                                                    .truncate(),
+                                                )
+                                            },
+                                        )
+                                        .inner;
+                                    if let BatchSplitStatus::Partial { error, .. } = status {
+                                        result_response.on_hover_text(error);
+                                    }
+                                },
+                            );
+                        });
+                    }
+                });
         });
-        if let Some(warning) = &self.splitter.batch_queue.warning {
-            ui.label(RichText::new(warning.clone()).color(palette::warning_text(theme)));
-        }
-        if let Some(error) = &self.splitter.batch_queue.error {
-            ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
-        }
     }
 
     /// Папки «ИмяКниги» для всех в очереди пакетной нарезки, уже существующие на диске.
-    fn batch_existing_dirs(&self) -> Vec<String> {
+    fn batch_existing_dirs(&self) -> Vec<PathBuf> {
         let Some(base) = self.settings.split.output_dir.as_ref() else {
             return Vec::new();
         };
         if !self.settings.split.overwrite {
             return Vec::new();
         }
-        if !self.settings.split.subfolder {
-            return if base.exists() {
-                vec![base.display().to_string()]
-            } else {
-                Vec::new()
-            };
-        }
         let mut used_dirs = HashSet::new();
-        let mut dirs: Vec<String> = self
+        let mut dirs: Vec<PathBuf> = self
             .splitter
             .batch_queue
             .files
             .iter()
             .map(|file| {
-                let source_name = crate::services::batch::output_stem(&file.path);
-                book_splitter::unique_book_dir(base, &source_name, &mut used_dirs)
+                book_splitter::book_output_dir(base, file, &self.settings.split, &mut used_dirs)
             })
             .filter(|dir| dir.exists())
-            .map(|dir| dir.display().to_string())
             .collect();
         dirs.sort();
         dirs.dedup();
         dirs
+    }
+
+    fn batch_overwrite_warning(&self) -> Option<String> {
+        let base = self.settings.split.output_dir.as_ref()?;
+        let existing = self.batch_existing_dirs();
+        if existing.is_empty() {
+            return None;
+        }
+        Some(format_overwrite_warning(
+            base,
+            &existing,
+            self.settings.split.subfolder,
+        ))
     }
 
     fn start_batch_split(&mut self, ctx: egui::Context) {
@@ -190,20 +246,13 @@ impl DemagogApp {
             return;
         }
         if let Err(err) = validate_config(&self.settings.split) {
-            self.splitter.batch_queue.error = Some(err.to_string());
+            self.set_status(StatusLevel::Error, err.to_string());
             return;
         }
-        self.splitter.batch_queue.warning = None;
-        let existing = self.batch_existing_dirs();
-        if !existing.is_empty() {
-            let warning = format!(
-                "Папки уже существуют: {} — файлы внутри могут затереться. Продолжить?",
-                existing.join(", ")
-            );
-            if !confirm_destructive(&warning) {
-                return;
-            }
-            self.splitter.batch_queue.warning = Some(warning);
+        if let Some(warning) = self.batch_overwrite_warning()
+            && !confirm_destructive(&warning)
+        {
+            return;
         }
         self.splitter
             .batch_queue
@@ -211,7 +260,6 @@ impl DemagogApp {
             .fill(BatchSplitStatus::Queued);
         self.splitter.batch_queue.summary = None;
         self.splitter.batch_queue.cancel_requested = false;
-        self.splitter.batch_queue.error = None;
         self.splitter.batch_queue.running = true;
         self.worker.is_busy = true;
         self.worker.progress_ratio = 0.0;
@@ -261,6 +309,55 @@ impl DemagogApp {
     }
 }
 
+fn batch_row_height(ui: &egui::Ui) -> f32 {
+    let text_height = ui
+        .text_style_height(&egui::TextStyle::Button)
+        .max(ui.text_style_height(&egui::TextStyle::Body));
+    ui.spacing()
+        .interact_size
+        .y
+        .max(text_height + ui.spacing().button_padding.y * 2.0 + 4.0)
+}
+
+fn batch_footer_height(ui: &egui::Ui) -> f32 {
+    let row_height = batch_row_height(ui);
+    let footer_margin = egui::Frame::side_top_panel(ui.style()).inner_margin.sum().y;
+    row_height + footer_margin * 2.0
+}
+
+fn format_overwrite_warning(base: &Path, existing: &[PathBuf], subfolder: bool) -> String {
+    const MAX_VISIBLE_TARGETS: usize = 8;
+
+    let mut lines = if subfolder {
+        vec![
+            format!("Существующих папок: {}.", existing.len()),
+            "Папка назначения:".to_string(),
+            base.display().to_string(),
+        ]
+    } else {
+        vec![
+            "Папка назначения уже существует:".to_string(),
+            base.display().to_string(),
+        ]
+    };
+    if subfolder {
+        for target in existing.iter().take(MAX_VISIBLE_TARGETS) {
+            let relative = target
+                .strip_prefix(base)
+                .ok()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or(target);
+            lines.push(format!("• {}", relative.display()));
+        }
+        if existing.len() > MAX_VISIBLE_TARGETS {
+            lines.push(format!("… ещё {}", existing.len() - MAX_VISIBLE_TARGETS));
+        }
+    }
+    lines.push(String::new());
+    lines.push("Одноимённые файлы внутри могут быть перезаписаны. Продолжить?".to_string());
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,27 +376,95 @@ mod tests {
     }
 
     #[test]
-    fn changing_settings_clears_stale_batch_messages() {
-        use egui_kittest::Harness;
-        use egui_kittest::kittest::Queryable;
+    fn overwrite_warning_shows_relative_targets_under_one_root() {
+        let base = Path::new(r"C:\out");
+        let targets = [
+            base.join("book"),
+            base.join("Автор").join("Цикл").join("book"),
+        ];
 
-        let root = temp_dir("stale-messages");
+        assert_eq!(
+            format_overwrite_warning(base, &targets, true),
+            concat!(
+                "Существующих папок: 2.\n",
+                "Папка назначения:\n",
+                "C:\\out\n",
+                "• book\n",
+                "• Автор\\Цикл\\book\n\n",
+                "Одноимённые файлы внутри могут быть перезаписаны. Продолжить?"
+            )
+        );
+    }
+
+    #[test]
+    fn overwrite_warning_limits_long_target_lists() {
+        let base = Path::new(r"C:\out");
+        let targets = (1..=10)
+            .map(|index| base.join(format!("book {index}")))
+            .collect::<Vec<_>>();
+
+        let warning = format_overwrite_warning(base, &targets, true);
+
+        assert!(warning.contains("• book 8\n"));
+        assert!(!warning.contains("• book 9"));
+        assert!(warning.contains("… ещё 2"));
+    }
+
+    #[test]
+    fn flat_overwrite_warning_names_only_the_output_root() {
+        let base = Path::new(r"C:\out");
+
+        assert_eq!(
+            format_overwrite_warning(base, std::slice::from_ref(&base.to_path_buf()), false),
+            concat!(
+                "Папка назначения уже существует:\n",
+                "C:\\out\n\n",
+                "Одноимённые файлы внутри могут быть перезаписаны. Продолжить?"
+            )
+        );
+    }
+
+    #[test]
+    fn batch_overwrite_warning_uses_relative_targets() {
+        let root = temp_dir("relative-warning");
+        std::fs::create_dir_all(root.join("book")).unwrap();
         let mut app = DemagogApp::from_parts(AppSettings::default(), BookDocument::default());
         app.settings.split.output_dir = Some(root.clone());
-        app.settings.split.by_size = false;
+        app.settings.split.subfolder = true;
+        app.settings.split.overwrite = true;
         app.splitter.add_batch_files([root.join("book.txt")]);
-        app.splitter.batch_queue.error = Some("старая ошибка".to_string());
-        app.splitter.batch_queue.warning = Some("старое предупреждение".to_string());
-        app.view.active_tab = ActiveTab::BookCutter;
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(1100.0, 800.0))
-            .build_ui_state(|ui, app: &mut DemagogApp| app.update_ui(ui), app);
 
-        harness.get_by_label("По размеру").click();
-        harness.run_steps(1);
+        let warning = app.batch_overwrite_warning().expect("existing book folder");
+        let root_text = root.display().to_string();
 
-        assert!(harness.state().splitter.batch_queue.error.is_none());
-        assert!(harness.state().splitter.batch_queue.warning.is_none());
+        assert_eq!(warning.matches(&root_text).count(), 1);
+        assert!(warning.contains("• book"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn confirmed_overwrite_warning_is_not_kept_in_runtime_ui() {
+        let root = temp_dir("confirmed-warning");
+        std::fs::create_dir_all(root.join("book")).unwrap();
+        std::fs::write(root.join("book.txt"), "Глава 1\nТекст.").unwrap();
+        let mut app = DemagogApp::from_parts(AppSettings::default(), BookDocument::default());
+        app.settings.split.output_dir = Some(root.clone());
+        app.settings.split.subfolder = true;
+        app.settings.split.overwrite = true;
+        app.splitter.add_batch_files([root.join("book.txt")]);
+
+        app.start_batch_split(egui::Context::default());
+
+        assert!(app.splitter.batch_queue.running);
+        if let Some(cancel) = &app.worker.cancel_flag {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.worker.is_busy && std::time::Instant::now() < deadline {
+            app.poll_worker();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.worker.is_busy);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -312,7 +477,7 @@ mod tests {
         app.settings.split.overwrite = true;
         app.splitter.add_batch_files([root.join("book.txt")]);
 
-        assert_eq!(app.batch_existing_dirs(), vec![root.display().to_string()]);
+        assert_eq!(app.batch_existing_dirs(), vec![root.clone()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -329,9 +494,28 @@ mod tests {
             root.join("second").join("book.txt"),
         ]);
 
+        assert_eq!(app.batch_existing_dirs(), vec![root.join("book (2)")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_warning_uses_mirrored_folder_path() {
+        let root = temp_dir("mirror-warning");
+        let input = root.join("input");
+        let book = input.join("Автор").join("Цикл").join("book.txt");
+        std::fs::create_dir_all(book.parent().unwrap()).unwrap();
+        std::fs::write(&book, "Текст.").unwrap();
+        let out = root.join("out");
+        std::fs::create_dir_all(out.join("Автор").join("Цикл").join("book")).unwrap();
+        let mut app = DemagogApp::from_parts(AppSettings::default(), BookDocument::default());
+        app.settings.split.output_dir = Some(out.clone());
+        app.settings.split.subfolder = true;
+        app.settings.split.overwrite = true;
+        app.splitter.add_folder_files([book], &input);
+
         assert_eq!(
             app.batch_existing_dirs(),
-            vec![root.join("book (2)").display().to_string()]
+            vec![out.join("Автор").join("Цикл").join("book")]
         );
         let _ = std::fs::remove_dir_all(&root);
     }

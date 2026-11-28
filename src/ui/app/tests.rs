@@ -1835,9 +1835,9 @@ fn knigorez_mode_switch_is_disabled_while_busy() {
     }
     assert_eq!(
         harness
-            .get_all_by_label_contains("после завершения работы")
+            .query_all_by_label_contains("после завершения работы")
             .count(),
-        1
+        0
     );
 
     harness.get_by_label("Пакет").click();
@@ -1943,6 +1943,30 @@ fn knigorez_toc_only_is_disabled_for_document_without_headings() {
 }
 
 #[test]
+fn knigorez_toc_checkbox_is_enabled_in_batch_mode() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut app = ui_test_app("Глава 1\nТекст.", "", Vec::new());
+    app.editor.document.headings.clear();
+    app.splitter.mode = splitter::SplitterMode::Batch;
+    app.splitter.add_batch_files([PathBuf::from("queued.txt")]);
+    app.settings.split.by_toc = false;
+    app.view.active_tab = ActiveTab::BookCutter;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 800.0))
+        .build_ui_state(|ui, app: &mut DemagogApp| app.update_ui(ui), app);
+
+    harness.run_steps(2);
+    let toc = harness.get_by_label("По оглавлению (FB2/EPUB)");
+    assert!(!toc.accesskit_node().is_disabled());
+    toc.click();
+    harness.run_steps(1);
+
+    assert!(harness.state().settings.split.by_toc);
+}
+
+#[test]
 fn saving_source_as_marks_existing_splitter_preview_stale() {
     let dir = std::env::temp_dir().join(format!(
         "demagog-splitter-save-as-{}-{}",
@@ -2004,6 +2028,556 @@ fn knigorez_tab_has_batch_queue_section() {
     );
 }
 
+fn batch_clipped_text_shapes(
+    app: &mut DemagogApp,
+    size: egui::Vec2,
+) -> Vec<(egui::epaint::TextShape, egui::Rect)> {
+    let ctx = egui::Context::default();
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_os(egui::os::OperatingSystem::from_target_os());
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|style| {
+        style.visuals.text_cursor.blink = false;
+        style.scroll_animation = egui::style::ScrollAnimation::none();
+        style.animation_time = 0.0;
+    });
+    configure_cyrillic_fonts(&ctx);
+    apply_style_settings(&ctx, &app.settings);
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        predicted_dt: 0.25,
+        ..Default::default()
+    };
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .expect("root viewport")
+        .native_pixels_per_point = Some(1.0);
+    let _ = ctx.run_ui(input.clone(), |ui| {
+        egui::Frame::central_panel(ui.style())
+            .outer_margin(8.0)
+            .inner_margin(0.0)
+            .show(ui, |ui| app.update_ui(ui));
+    });
+    let output = ctx.run_ui(input, |ui| {
+        egui::Frame::central_panel(ui.style())
+            .outer_margin(8.0)
+            .inner_margin(0.0)
+            .show(ui, |ui| app.update_ui(ui));
+    });
+    output
+        .shapes
+        .into_iter()
+        .filter_map(|clipped| match clipped.shape {
+            egui::Shape::Text(shape) => Some((shape, clipped.clip_rect)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn batch_text_shapes(app: &mut DemagogApp, size: egui::Vec2) -> Vec<egui::epaint::TextShape> {
+    batch_clipped_text_shapes(app, size)
+        .into_iter()
+        .map(|(shape, _)| shape)
+        .collect()
+}
+
+#[test]
+fn knigorez_batch_name_text_starts_at_the_left_of_its_column() {
+    let mut app = ui_test_app("", "", Vec::new());
+    app.splitter.mode = splitter::SplitterMode::Batch;
+    app.splitter.add_batch_files([PathBuf::from("a.txt")]);
+    app.view.active_tab = ActiveTab::BookCutter;
+
+    let shapes = batch_text_shapes(&mut app, egui::vec2(1189.0, 768.0));
+    let heading = shapes
+        .iter()
+        .find(|shape| shape.galley.job.text == "Пакетная нарезка")
+        .expect("batch heading");
+    let name = shapes
+        .iter()
+        .find(|shape| shape.galley.job.text == "a.txt")
+        .expect("book name");
+
+    assert!(
+        (name.pos.x - heading.pos.x - 32.0).abs() < 0.5,
+        "name text must start after the icon column, got heading x={}, name x={}",
+        heading.pos.x,
+        name.pos.x
+    );
+}
+
+#[test]
+fn knigorez_batch_queued_rows_show_a_status_in_the_right_column() {
+    let mut app = ui_test_app("", "", Vec::new());
+    app.splitter.mode = splitter::SplitterMode::Batch;
+    app.splitter.add_batch_files([PathBuf::from("a.txt")]);
+    app.view.active_tab = ActiveTab::BookCutter;
+
+    let shapes = batch_text_shapes(&mut app, egui::vec2(1189.0, 768.0));
+    let name = shapes
+        .iter()
+        .find(|shape| shape.galley.job.text == "a.txt")
+        .expect("book name");
+    let status = shapes
+        .iter()
+        .find(|shape| shape.galley.job.text == "в очереди")
+        .expect("queued status");
+
+    let status_rect = status.visual_bounding_rect();
+    assert!(
+        status_rect.left() > name.pos.x + name.galley.size().x,
+        "queued status must be to the right of the book name"
+    );
+    assert!(
+        status_rect.left() > 1000.0 && status_rect.right() <= 1181.0,
+        "queued status must sit inside the right-hand column, got {status_rect:?}"
+    );
+}
+
+#[test]
+fn busy_state_does_not_move_knigorez_content() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    for (width, height, font_size) in [
+        (1188.0, 768.0, 16.0),
+        (1188.0, 768.0, 28.0),
+        (800.0, 600.0, 28.0),
+        (800.0, 600.0, 16.0),
+    ] {
+        let mut app = ui_test_app("", "", Vec::new());
+        app.settings.ui_font_size = font_size;
+        app.settings.split.output_dir = Some(std::env::temp_dir());
+        app.splitter.mode = splitter::SplitterMode::Batch;
+        app.splitter.add_batch_files([PathBuf::from("a.txt")]);
+        app.view.active_tab = ActiveTab::BookCutter;
+        app.view.status_line = "Готово".to_string();
+        app.worker.dic_load_errors = vec!["Ошибка загрузки словаря".to_string()];
+        app.worker.cancel_flag = Some(Arc::new(AtomicBool::new(false)));
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, height))
+            .build_ui_state(|ui, app: &mut DemagogApp| app.update_ui(ui), app);
+
+        harness.run_steps(2);
+        let idle_sidebar = harness.get_by_label("📚 Словари").rect();
+        let idle_heading = harness.get_by_label("Пакетная нарезка").rect();
+        let idle_name = harness.get_by_label("a.txt").rect();
+        let idle_counters = harness.get_by_label_contains("Активно:").rect();
+
+        harness.state_mut().worker.is_busy = true;
+        harness.state_mut().worker.progress_ratio = 0.4;
+        harness.state_mut().view.status_line =
+            "Нарезка [1/9]: Очень длинное название книги для проверки усечения статуса. ".repeat(4);
+        harness.run_steps(2);
+
+        let busy_sidebar = harness.get_by_label("📚 Словари").rect();
+        let busy_heading = harness.get_by_label("Пакетная нарезка").rect();
+        let busy_name = harness.get_by_label("a.txt").rect();
+        let busy_counters = harness.get_by_label_contains("Активно:").rect();
+        let busy_status = harness.get_by_label_contains("Нарезка [1/9]").rect();
+        assert!(
+            busy_counters.left() >= 0.0 && busy_counters.right() <= width,
+            "counters must stay on screen: {:?}",
+            busy_counters
+        );
+        assert!(
+            !busy_status.intersects(busy_counters),
+            "status and counters overlap: status={busy_status:?}, counters={busy_counters:?}"
+        );
+        for (label, idle, busy) in [
+            ("sidebar", idle_sidebar, busy_sidebar),
+            ("heading", idle_heading, busy_heading),
+            ("name", idle_name, busy_name),
+            ("counters", idle_counters, busy_counters),
+        ] {
+            assert!(
+                (idle.top() - busy.top()).abs() < 0.5,
+                "{label} moved when work started: idle y={}, busy y={}",
+                idle.top(),
+                busy.top()
+            );
+        }
+        assert_eq!(
+            harness
+                .query_all_by_label_contains("Идёт обработка —")
+                .count(),
+            0
+        );
+        assert_eq!(
+            harness
+                .query_all_by_label_contains("Переключение режима доступно")
+                .count(),
+            0
+        );
+    }
+}
+
+#[test]
+fn knigorez_batch_footer_geometry_is_stable_across_states() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    for (width, height, font_size) in [(1188.0, 768.0, 16.0), (800.0, 600.0, 28.0)] {
+        let mut app = ui_test_app("", "", Vec::new());
+        app.settings.ui_font_size = font_size;
+        app.settings.split.output_dir = Some(PathBuf::from(
+            r"C:\Users\baza_\Downloads\книги\нарезка\Автор\Очень длинный цикл\Очень длинное название книги",
+        ));
+        app.worker.dic_load_errors = vec!["Ошибка загрузки словаря".repeat(10)];
+        app.splitter.mode = splitter::SplitterMode::Batch;
+        app.splitter
+            .add_batch_files([PathBuf::from("a.txt"), PathBuf::from("b.txt")]);
+        app.view.active_tab = ActiveTab::BookCutter;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, height))
+            .build_ui_state(|ui, app: &mut DemagogApp| app.update_ui(ui), app);
+
+        harness.run_steps(2);
+        let heading = harness.get_by_label("Пакетная нарезка").rect();
+        let name = harness.get_by_label("a.txt").rect();
+        let control = harness.get_by_label("▶ Нарезать пакет").rect();
+        let result = harness
+            .get_all_by_label("в очереди")
+            .next()
+            .expect("queued result")
+            .rect();
+        let assert_visible = |label: &str, rect: egui::Rect| {
+            assert!(
+                rect.left() >= 0.0
+                    && rect.right() <= width
+                    && rect.top() >= 0.0
+                    && rect.bottom() <= height,
+                "{label} must stay on screen at {width}x{height}: {rect:?}"
+            );
+        };
+        for (label, rect) in [
+            ("heading", heading),
+            ("name", name),
+            ("control", control),
+            ("result", result),
+        ] {
+            assert_visible(label, rect);
+        }
+
+        let assert_stable = |label: &str,
+                             current_heading: egui::Rect,
+                             current_name: egui::Rect,
+                             current_control: egui::Rect,
+                             current_result: egui::Rect| {
+            assert_visible("heading", current_heading);
+            assert_visible("name", current_name);
+            assert_visible("control", current_control);
+            assert_visible("result", current_result);
+            assert!(
+                (current_heading.top() - heading.top()).abs() < 0.5,
+                "{label}: queue heading moved"
+            );
+            assert!(
+                (current_name.top() - name.top()).abs() < 0.5,
+                "{label}: first row moved"
+            );
+            assert!(
+                (current_control.top() - control.top()).abs() < 0.5,
+                "{label}: controls moved"
+            );
+            assert!(
+                (current_name.left() - name.left()).abs() < 0.5,
+                "{label}: name column moved"
+            );
+            assert!(
+                (current_result.right() - result.right()).abs() < 1.5,
+                "{label}: result column moved"
+            );
+        };
+
+        harness.state_mut().splitter.batch_queue.running = true;
+        harness.state_mut().worker.is_busy = true;
+        harness.state_mut().worker.progress_ratio = 0.5;
+        harness.state_mut().splitter.batch_queue.statuses[0] = splitter::BatchSplitStatus::Running;
+        harness.run_steps(2);
+        assert_stable(
+            "running",
+            harness.get_by_label("Пакетная нарезка").rect(),
+            harness.get_by_label("a.txt").rect(),
+            harness.get_by_label("⏹ Отмена").rect(),
+            harness
+                .get_all_by_label("нарезка…")
+                .next()
+                .expect("running result")
+                .rect(),
+        );
+
+        harness.state_mut().splitter.batch_queue.cancel_requested = true;
+        harness.run_steps(2);
+        assert_stable(
+            "cancel requested",
+            harness.get_by_label("Пакетная нарезка").rect(),
+            harness.get_by_label("a.txt").rect(),
+            harness.get_by_label("⏹ Отмена…").rect(),
+            harness
+                .get_all_by_label("нарезка…")
+                .next()
+                .expect("running result")
+                .rect(),
+        );
+
+        harness.state_mut().splitter.batch_queue.running = false;
+        harness.state_mut().splitter.batch_queue.cancel_requested = false;
+        harness.state_mut().splitter.batch_queue.summary =
+            Some(BatchOutcome::Completed(BatchCounts {
+                succeeded: 2,
+                failed: 0,
+            }));
+        harness.state_mut().splitter.batch_queue.statuses = vec![
+            splitter::BatchSplitStatus::Done(2),
+            splitter::BatchSplitStatus::Done(3),
+        ];
+        harness.state_mut().worker.is_busy = false;
+        harness.run_steps(2);
+        assert_stable(
+            "completed",
+            harness.get_by_label("Пакетная нарезка").rect(),
+            harness.get_by_label("a.txt").rect(),
+            harness.get_by_label("▶ Нарезать пакет").rect(),
+            harness
+                .get_all_by_label("2 частей")
+                .next()
+                .expect("completed result")
+                .rect(),
+        );
+        harness.state_mut().splitter.batch_queue.summary = None;
+        harness.state_mut().view.status_line = "Ошибка ".repeat(40);
+        harness.state_mut().view.status_level = StatusLevel::Error;
+        harness.run_steps(2);
+        assert_stable(
+            "error",
+            harness.get_by_label("Пакетная нарезка").rect(),
+            harness.get_by_label("a.txt").rect(),
+            harness.get_by_label("▶ Нарезать пакет").rect(),
+            harness
+                .get_all_by_label("2 частей")
+                .next()
+                .expect("completed result")
+                .rect(),
+        );
+    }
+}
+
+#[test]
+fn knigorez_batch_scrollbar_does_not_shift_columns() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut expected: Option<(egui::Rect, egui::Rect)> = None;
+    for count in [2, 100] {
+        let mut app = ui_test_app("", "", Vec::new());
+        app.settings.split.output_dir = Some(std::env::temp_dir());
+        app.splitter.mode = splitter::SplitterMode::Batch;
+        app.splitter
+            .add_batch_files((0..count).map(|index| PathBuf::from(format!("book {index:02}.txt"))));
+        app.splitter
+            .batch_queue
+            .statuses
+            .fill(splitter::BatchSplitStatus::Done(2));
+        app.view.active_tab = ActiveTab::BookCutter;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1188.0, 768.0))
+            .build_ui_state(|ui, app: &mut DemagogApp| app.update_ui(ui), app);
+
+        harness.run_steps(2);
+        let name = harness.get_by_label("book 00.txt").rect();
+        let result = harness
+            .get_all_by_label("2 частей")
+            .next()
+            .expect("result")
+            .rect();
+        if let Some((expected_name, expected_result)) = expected {
+            assert!(
+                (name.left() - expected_name.left()).abs() < 0.5,
+                "name left shifted: {} -> {}",
+                expected_name.left(),
+                name.left()
+            );
+            assert!(
+                (result.right() - expected_result.right()).abs() < 1.5,
+                "result right shifted: {} -> {}",
+                expected_result.right(),
+                result.right()
+            );
+        } else {
+            expected = Some((name, result));
+        }
+    }
+}
+
+#[test]
+fn knigorez_batch_footer_does_not_duplicate_global_summary() {
+    let mut app = ui_test_app("", "", Vec::new());
+    app.settings.split.output_dir = Some(std::env::temp_dir());
+    app.splitter.mode = splitter::SplitterMode::Batch;
+    app.splitter
+        .add_batch_files([PathBuf::from("a.txt"), PathBuf::from("b.txt")]);
+    app.splitter.batch_queue.statuses = vec![
+        splitter::BatchSplitStatus::Done(2),
+        splitter::BatchSplitStatus::Done(3),
+    ];
+    app.splitter.batch_queue.summary = Some(BatchOutcome::Completed(BatchCounts {
+        succeeded: 2,
+        failed: 0,
+    }));
+    app.view.status_line = "Пакетный книгорез: книг 2, ошибок 0, сохранено частей 2".to_string();
+    app.view.active_tab = ActiveTab::BookCutter;
+
+    let shapes = batch_text_shapes(&mut app, egui::vec2(1188.0, 768.0));
+
+    assert!(
+        !shapes
+            .iter()
+            .any(|shape| shape.galley.job.text == "Готово: книг 2, ошибок: 0"),
+        "batch footer must not duplicate the global summary"
+    );
+    assert!(
+        shapes.iter().any(|shape| {
+            shape.galley.job.text == "Пакетный книгорез: книг 2, ошибок 0, сохранено частей 2"
+        }),
+        "global summary must remain visible"
+    );
+}
+
+#[test]
+fn knigorez_batch_rows_keep_name_and_result_columns_aligned() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    for (width, height, font_size) in [(1100.0, 800.0, 16.0), (800.0, 600.0, 28.0)] {
+        let mut app = ui_test_app("", "", Vec::new());
+        app.settings.ui_font_size = font_size;
+        app.splitter.mode = splitter::SplitterMode::Batch;
+        app.splitter.add_batch_files([
+            PathBuf::from("a.txt"),
+            PathBuf::from("very-long-book-name-that-should-not-shift-the-result.txt"),
+        ]);
+        app.splitter.batch_queue.statuses = vec![
+            splitter::BatchSplitStatus::Done(2),
+            splitter::BatchSplitStatus::Done(12),
+        ];
+        app.view.active_tab = ActiveTab::BookCutter;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, height))
+            .build_ui_state(|ui, app: &mut DemagogApp| app.update_ui(ui), app);
+
+        harness.run_steps(2);
+
+        let short_name = harness.get_by_label("a.txt").rect();
+        let long_name = harness
+            .get_by_label("very-long-book-name-that-should-not-shift-the-result.txt")
+            .rect();
+        let short_result = harness.get_by_label("2 частей").rect();
+        let long_result = harness.get_by_label("12 частей").rect();
+
+        assert!((short_name.left() - long_name.left()).abs() < 0.5);
+        assert!((short_result.right() - long_result.right()).abs() < 1.5);
+        assert!(long_name.right() < long_result.left());
+    }
+}
+
+#[test]
+fn knigorez_batch_queue_fills_available_width_and_height() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    for (width, height) in [(1189.0, 768.0), (800.0, 600.0)] {
+        let mut app = ui_test_app("", "", Vec::new());
+        app.splitter.mode = splitter::SplitterMode::Batch;
+        app.splitter
+            .add_batch_files([PathBuf::from("a.txt"), PathBuf::from("b.txt")]);
+        app.splitter.batch_queue.statuses = vec![
+            splitter::BatchSplitStatus::Done(2),
+            splitter::BatchSplitStatus::Done(3),
+        ];
+        app.settings.split.output_dir = Some(std::env::temp_dir());
+        app.view.active_tab = ActiveTab::BookCutter;
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(width, height))
+            .build_ui_state(|ui, app: &mut DemagogApp| app.update_ui(ui), app);
+
+        harness.run_steps(2);
+
+        let heading = harness.get_by_label("Пакетная нарезка").rect();
+        let name = harness.get_by_label("a.txt").rect();
+        let result = harness.get_by_label("2 частей").rect();
+        let start = harness.get_by_label("▶ Нарезать пакет").rect();
+
+        assert!((name.left() - heading.left() - 32.0).abs() < 0.5);
+        assert!(result.right() > width - 60.0);
+        assert!(start.bottom() > height - 140.0);
+    }
+}
+
+#[test]
+fn knigorez_batch_has_add_folder_button() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = ui_test_app("", "", Vec::new());
+    app.splitter.mode = splitter::SplitterMode::Batch;
+    app.view.active_tab = ActiveTab::BookCutter;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 800.0))
+        .build_ui_state(|ui, app: &mut DemagogApp| app.update_ui(ui), app);
+
+    harness.run_steps(2);
+
+    assert_eq!(harness.query_all_by_label("📁 Добавить папку…").count(), 1);
+}
+
+#[test]
+fn knigorez_batch_folder_input_preserves_base_dir_and_excludes_output() {
+    let root = std::env::temp_dir().join(format!(
+        "demagog-knigorez-folder-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let input = root.join("input");
+    let out = input.join("out");
+    std::fs::create_dir_all(input.join("Автор").join("Цикл")).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(input.join("Автор").join("Цикл").join("book.txt"), "Текст.").unwrap();
+    std::fs::write(input.join("second.md"), "Другой текст.").unwrap();
+    std::fs::write(out.join("generated.txt"), "Результат.").unwrap();
+    let books = batch::collect_books_recursive(&input, Some(&out));
+    let mut app = ui_test_app("", "", Vec::new());
+
+    app.splitter.add_folder_files(books.clone(), &input);
+
+    assert_eq!(app.splitter.mode, splitter::SplitterMode::Batch);
+    assert_eq!(app.splitter.batch_queue.files.len(), 2);
+    assert!(
+        app.splitter
+            .batch_queue
+            .files
+            .iter()
+            .all(|file| file.base_dir == input)
+    );
+    assert!(
+        app.splitter
+            .batch_queue
+            .files
+            .iter()
+            .all(|file| !file.path.starts_with(&out))
+    );
+
+    app.splitter.add_folder_files(books, &input);
+    assert_eq!(app.splitter.batch_queue.files.len(), 2);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn knigorez_batch_clear_is_disabled_while_running() {
     use egui_kittest::Harness;
@@ -2039,8 +2613,6 @@ fn knigorez_batch_disconnect_resets_running_state() {
     app.splitter
         .add_batch_files([std::env::temp_dir().join("demagog-knigorez-disconnect.txt")]);
     app.splitter.batch_queue.running = true;
-    app.splitter.batch_queue.warning = Some("старое предупреждение".to_string());
-    app.splitter.batch_queue.error = Some("старая ошибка".to_string());
     app.splitter.batch_queue.statuses[0] = splitter::BatchSplitStatus::Running;
     app.worker.is_busy = true;
     let (tx, rx) = mpsc::channel();
@@ -2056,8 +2628,6 @@ fn knigorez_batch_disconnect_resets_running_state() {
     ));
     assert!(!app.worker.is_busy);
     assert_eq!(app.worker.progress_ratio, 0.0);
-    assert!(app.splitter.batch_queue.warning.is_none());
-    assert!(app.splitter.batch_queue.error.is_none());
 }
 
 #[test]
@@ -2105,7 +2675,6 @@ fn knigorez_batch_cancellation_resets_running_and_renders_service_counts() {
         std::env::temp_dir().join("demagog-knigorez-cancel-b.txt"),
     ]);
     app.splitter.batch_queue.running = true;
-    app.splitter.batch_queue.warning = Some("Ожидаем остановки".to_string());
     app.worker.is_busy = true;
     app.worker.cancel_flag = Some(Arc::new(AtomicBool::new(false)));
 
@@ -2155,14 +2724,12 @@ fn knigorez_batch_cancellation_resets_running_and_renders_service_counts() {
     assert!(!app.worker.is_busy);
     assert!(app.worker.cancel_flag.is_none());
     assert_eq!(app.splitter.batch_queue.summary, Some(outcome));
-    assert!(app.splitter.batch_queue.warning.is_none());
     assert_eq!(app.worker.progress_ratio, 0.5);
     assert_eq!(
         app.view.status_line,
         "Отменено: книг 1, ошибок 0, сохранено частей 2"
     );
     assert_eq!(app.view.status_level, StatusLevel::Warning);
-    app.view.status_line.clear();
 
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1100.0, 800.0))
@@ -2170,7 +2737,7 @@ fn knigorez_batch_cancellation_resets_running_and_renders_service_counts() {
     harness.run();
     assert_eq!(
         harness
-            .get_all_by_label("Отменено: книг 1, ошибок 0")
+            .get_all_by_label_contains("Отменено: книг 1, ошибок 0")
             .count(),
         1
     );
@@ -2248,9 +2815,15 @@ fn knigorez_batch_completion_uses_service_counts_and_renders_summary() {
     harness.run();
     assert_eq!(
         harness
-            .get_all_by_label("Готово: книг 3, ошибок: 2")
+            .get_all_by_label_contains("Пакетный книгорез: книг 3, ошибок 2")
             .count(),
         1
+    );
+    assert_eq!(
+        harness
+            .query_all_by_label("Готово: книг 3, ошибок: 2")
+            .count(),
+        0
     );
 }
 

@@ -1265,7 +1265,8 @@ impl DemagogApp {
             egui::Label::new(
                 RichText::new(format!("{icon}{}", self.view.status_line)).color(color),
             )
-            .selectable(true),
+            .selectable(true)
+            .truncate(),
         );
         status.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Label, true, self.view.status_line.clone())

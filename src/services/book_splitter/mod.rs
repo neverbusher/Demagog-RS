@@ -17,7 +17,7 @@ mod split;
 pub use batch::BatchSplitProgress;
 #[cfg(test)]
 pub use batch::{BatchSplitFileResult, run_split_batch};
-pub(crate) use batch::{run_split_batch_with_confirmation, unique_book_dir};
+pub(crate) use batch::{book_output_dir, run_split_batch_with_confirmation};
 pub(crate) use export::export_parts_with_cancel;
 pub use export::{ExportSummary, planned_part_names};
 pub use naming::part_file_name;
@@ -1704,6 +1704,139 @@ mod tests {
             std::fs::read_to_string(out.join("book (2)").join("Глава 2.txt")).unwrap(),
             "Глава 2\n\nВторой текст."
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_split_batch_mirrors_folder_base_dir() {
+        use crate::io::book_reader::CompositeBookReader;
+
+        let root = temp_dir("split-folder-mirror");
+        let input_dir = root.join("input");
+        let author = input_dir.join("Автор");
+        let cycle = author.join("Цикл");
+        std::fs::create_dir_all(&cycle).unwrap();
+        let book = write_book(&cycle, "book.txt", "Глава 1\n\nТекст книги.");
+        let out = root.join("out");
+        let options = split_batch_options(out.clone());
+
+        let outcome = run_split_batch(
+            &[BatchInput {
+                path: book,
+                base_dir: input_dir,
+            }],
+            &CompositeBookReader::new(),
+            &options,
+            None,
+            None,
+        );
+
+        assert_eq!(
+            outcome,
+            BatchOutcome::Completed(BatchCounts {
+                succeeded: 1,
+                failed: 0,
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(
+                out.join("Автор")
+                    .join("Цикл")
+                    .join("book")
+                    .join("Глава 1.txt")
+            )
+            .unwrap(),
+            "Глава 1\n\nТекст книги."
+        );
+        assert!(!out.join("book").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_split_batch_mirrored_same_stem_collision_uses_suffix() {
+        use crate::io::book_reader::CompositeBookReader;
+
+        let root = temp_dir("split-mirror-collision");
+        let input = root.join("input");
+        let author = input.join("Автор");
+        std::fs::create_dir_all(&author).unwrap();
+        let first = write_book(&author, "book.txt", "Глава 1\n\nПервый текст.");
+        let second = write_book(&author, "book.md", "Глава 2\n\nВторой текст.");
+        let out = root.join("out");
+        let inputs = vec![
+            BatchInput {
+                path: first,
+                base_dir: input.clone(),
+            },
+            BatchInput {
+                path: second,
+                base_dir: input,
+            },
+        ];
+
+        let outcome = run_split_batch(
+            &inputs,
+            &CompositeBookReader::new(),
+            &split_batch_options(out.clone()),
+            None,
+            None,
+        );
+
+        assert_eq!(
+            outcome,
+            BatchOutcome::Completed(BatchCounts {
+                succeeded: 2,
+                failed: 0,
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("Автор").join("book").join("Глава 1.txt")).unwrap(),
+            "Глава 1\n\nПервый текст."
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("Автор").join("book (2)").join("Глава 2.txt"))
+                .unwrap(),
+            "Глава 2\n\nВторой текст."
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_split_batch_mirrors_folder_without_book_subfolder() {
+        use crate::io::book_reader::CompositeBookReader;
+
+        let root = temp_dir("split-mirror-flat");
+        let input = root.join("input");
+        let cycle = input.join("Автор").join("Цикл");
+        std::fs::create_dir_all(&cycle).unwrap();
+        let book = write_book(&cycle, "book.txt", "Глава 1\n\nТекст книги.");
+        let out = root.join("out");
+        let mut options = split_batch_options(out.clone());
+        options.subfolder = false;
+
+        let outcome = run_split_batch(
+            &[BatchInput {
+                path: book,
+                base_dir: input,
+            }],
+            &CompositeBookReader::new(),
+            &options,
+            None,
+            None,
+        );
+
+        assert_eq!(
+            outcome,
+            BatchOutcome::Completed(BatchCounts {
+                succeeded: 1,
+                failed: 0,
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("Автор").join("Цикл").join("Глава 1.txt")).unwrap(),
+            "Глава 1\n\nТекст книги."
+        );
+        assert!(!out.join("Автор").join("Цикл").join("book").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
