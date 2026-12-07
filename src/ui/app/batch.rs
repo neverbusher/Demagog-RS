@@ -131,20 +131,25 @@ pub(super) fn restore_queue(entries: &[BatchQueueEntry]) -> (Vec<BatchItem>, usi
 
 pub(super) fn collect_books_recursive(dir: &Path, exclude: Option<&Path>) -> Vec<PathBuf> {
     let exclude = exclude.filter(|ex| *ex != dir && ex.starts_with(dir));
+    let exclude_canonical = exclude.and_then(|ex| std::fs::canonicalize(ex).ok());
     let mut books = Vec::new();
     let mut visited = HashSet::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
-        if exclude.is_some_and(|ex| current.starts_with(ex)) {
-            continue;
-        }
         // Junctions and symlinks are followed by `is_dir`, so a self-link would
         // queue the same subtree at every nesting level. Canonical paths make
         // each real directory visited exactly once.
         let Ok(canonical) = std::fs::canonicalize(&current) else {
             continue;
         };
-        if !visited.insert(canonical) {
+        if !visited.insert(canonical.clone()) {
+            continue;
+        }
+        let excluded = match &exclude_canonical {
+            Some(ex) => canonical.starts_with(ex),
+            None => exclude.is_some_and(|ex| current.starts_with(ex)),
+        };
+        if excluded {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&current) else {
@@ -509,6 +514,31 @@ mod tests {
         std::fs::write(&book, "Текст.").unwrap();
 
         let books = collect_books_recursive(&root, Some(&root));
+
+        assert_eq!(books, vec![book]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recursive_scan_excludes_the_output_folder_case_insensitively() {
+        let root = std::env::temp_dir().join(format!(
+            "demagog-scan-output-case-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let input = root.join("Input");
+        let output = input.join("Out");
+        std::fs::create_dir_all(&output).unwrap();
+        let book = input.join("book.txt");
+        std::fs::write(&book, "Текст.").unwrap();
+        std::fs::write(output.join("generated.txt"), "Часть.").unwrap();
+
+        let books =
+            collect_books_recursive(&input, Some(&input.join("out")));
 
         assert_eq!(books, vec![book]);
         let _ = std::fs::remove_dir_all(&root);

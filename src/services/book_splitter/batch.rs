@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 
 use crate::domain::{AppError, AppResult, SplitConfig};
 use crate::ports::{DocumentReader, is_cancelled};
-use crate::services::batch::{BatchCounts, BatchInput, BatchOutcome, output_stem, target_key};
+use crate::services::batch::{BatchCounts, BatchInput, BatchOutcome, output_stem, safe_relative, target_key};
 
 use super::export::export_parts_to_with_cancel;
 use super::naming::sanitize_file_name;
@@ -181,10 +181,7 @@ pub(crate) fn book_output_dir(
     config: &SplitConfig,
     used_dirs: &mut HashSet<String>,
 ) -> PathBuf {
-    let relative = input
-        .path
-        .strip_prefix(&input.base_dir)
-        .unwrap_or_else(|_| Path::new(input.path.file_name().unwrap_or_default()));
+    let relative = safe_relative(&input.path, &input.base_dir);
     let relative_parent = relative.parent().unwrap_or(Path::new(""));
     let target_base = if relative_parent.as_os_str().is_empty() {
         base.to_path_buf()
@@ -525,5 +522,23 @@ mod tests {
         assert!(root.join("book (2).txt").exists());
         assert!(root.join("book (3).txt").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parent_dir_in_queued_path_cannot_escape_the_output_root() {
+        let base = PathBuf::from(r"C:\out");
+        let queued = BatchInput {
+            path: PathBuf::from(r"C:\in\..\evil\book.txt"),
+            base_dir: PathBuf::from(r"C:\in"),
+        };
+
+        let dir = book_output_dir(
+            &base,
+            &queued,
+            &config(Some(base.clone())),
+            &mut HashSet::new(),
+        );
+
+        assert_eq!(dir, base.join("book"));
     }
 }

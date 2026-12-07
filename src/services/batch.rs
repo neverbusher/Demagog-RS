@@ -171,10 +171,7 @@ fn process_one(
         return Err(AppError::invalid_data("Пустой результат обработки"));
     }
 
-    let relative = match input.path.strip_prefix(&input.base_dir) {
-        Ok(rel) => rel.to_path_buf(),
-        Err(_) => PathBuf::from(input.path.file_name().unwrap_or_default()),
-    };
+    let relative = safe_relative(&input.path, &input.base_dir);
     let target_dir = options
         .output_dir
         .join(relative.parent().unwrap_or(Path::new("")));
@@ -220,7 +217,7 @@ fn process_one(
 }
 
 // Утилиты именования живут в нейтральном `io::paths`; ре-экспорт для совместимости.
-pub(crate) use crate::io::paths::{output_stem, target_key, unique_target};
+pub(crate) use crate::io::paths::{output_stem, safe_relative, target_key, unique_target};
 
 fn send(tx: Option<&Sender<BatchProgress>>, msg: BatchProgress) {
     if let Some(tx) = tx {
