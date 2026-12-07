@@ -568,6 +568,35 @@ mod tests {
     }
 
     #[test]
+    fn validate_config_rejects_impossible_size_bounds() {
+        let config = SplitConfig {
+            by_size: true,
+            max_chars: 1_000,
+            min_chars: 2_000,
+            ..cfg()
+        };
+        let error = validate_config(&config).expect_err("min above max must fail");
+        let failure = expect_failure(&error, FailureKind::InvalidData);
+        assert_eq!(
+            failure.message,
+            "Минимальный размер части не может быть больше максимального"
+        );
+
+        let config = SplitConfig {
+            by_size: true,
+            max_chars: 0,
+            min_chars: 0,
+            ..cfg()
+        };
+        let error = validate_config(&config).expect_err("zero max must fail");
+        let failure = expect_failure(&error, FailureKind::InvalidData);
+        assert_eq!(
+            failure.message,
+            "Максимальный размер части должен быть больше нуля"
+        );
+    }
+
+    #[test]
     fn min_size_merges_small_parts_into_previous() {
         let config = SplitConfig {
             by_keywords: true,

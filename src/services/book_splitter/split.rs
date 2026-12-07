@@ -34,6 +34,18 @@ pub fn validate_config(config: &SplitConfig) -> AppResult<()> {
             "Введите одно или несколько ключевых слов для поиска",
         ));
     }
+    if config.by_size {
+        if config.max_chars == 0 {
+            return Err(AppError::invalid_data(
+                "Максимальный размер части должен быть больше нуля",
+            ));
+        }
+        if config.min_chars > config.max_chars {
+            return Err(AppError::invalid_data(
+                "Минимальный размер части не может быть больше максимального",
+            ));
+        }
+    }
     Ok(())
 }
 
