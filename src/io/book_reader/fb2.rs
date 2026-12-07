@@ -290,9 +290,7 @@ mod tests {
             archive
                 .start_file(*name, zip::write::SimpleFileOptions::default())
                 .expect("start entry");
-            archive
-                .write_all(content.as_bytes())
-                .expect("write entry");
+            archive.write_all(content.as_bytes()).expect("write entry");
         }
         archive.finish().expect("finish zip");
     }

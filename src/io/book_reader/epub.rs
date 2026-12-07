@@ -970,9 +970,7 @@ mod tests {
     #[test]
     fn fallback_entry_order_is_natural() {
         assert!(natural_key("chapter2.xhtml") < natural_key("chapter10.xhtml"));
-        assert!(
-            natural_key("Part 2/Chapter 3.xhtml") < natural_key("Part 10/Chapter 1.xhtml")
-        );
+        assert!(natural_key("Part 2/Chapter 3.xhtml") < natural_key("Part 10/Chapter 1.xhtml"));
         assert_eq!(natural_key("Chapter 02"), natural_key("chapter 2"));
     }
 }

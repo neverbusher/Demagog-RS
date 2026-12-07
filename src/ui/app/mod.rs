@@ -34,7 +34,7 @@ use state::{
     DiffState, EditorState, ProcessingSnapshot, ProcessingState, RecoveryState, SearchState,
     ViewState,
 };
-use worker::{WorkerMessage, WorkerOutcome, classify_worker_result};
+use worker::{FolderScanTarget, WorkerMessage, WorkerOutcome, classify_worker_result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ActiveTab {

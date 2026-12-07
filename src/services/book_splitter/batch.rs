@@ -7,7 +7,9 @@ use std::sync::mpsc::Sender;
 
 use crate::domain::{AppError, AppResult, SplitConfig};
 use crate::ports::{DocumentReader, is_cancelled};
-use crate::services::batch::{BatchCounts, BatchInput, BatchOutcome, output_stem, safe_relative, target_key};
+use crate::services::batch::{
+    BatchCounts, BatchInput, BatchOutcome, output_stem, safe_relative, target_key,
+};
 
 use super::export::export_parts_to_with_cancel;
 use super::naming::sanitize_file_name;

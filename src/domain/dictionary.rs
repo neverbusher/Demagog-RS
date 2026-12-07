@@ -1367,7 +1367,10 @@ mod tests {
 
     #[test]
     fn yo_marker_requires_a_component_boundary() {
-        assert_eq!(classify_stage("yoga.dic", None), DictionaryStage::Unnumbered);
+        assert_eq!(
+            classify_stage("yoga.dic", None),
+            DictionaryStage::Unnumbered
+        );
         assert_eq!(
             classify_stage("youtube.dic", None),
             DictionaryStage::Unnumbered

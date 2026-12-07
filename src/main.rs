@@ -322,9 +322,7 @@ fn cli_input_path(args: &[String]) -> Result<PathBuf, String> {
     args.windows(2)
         .find(|window| window[0] == "--input" || window[0] == "-i")
         .map(|window| PathBuf::from(&window[1]))
-        .ok_or_else(|| {
-            "Укажите входной файл через --input <путь>".to_string()
-        })
+        .ok_or_else(|| "Укажите входной файл через --input <путь>".to_string())
 }
 
 fn cleanup_config_from_args(args: &[String]) -> TextCleanupConfig {

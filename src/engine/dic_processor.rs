@@ -164,10 +164,8 @@ impl DicProcessor {
                     }
                 } else {
                     let words: Vec<String> = extract_alpha_words(lhs);
-                    let first_char_word =
-                        lhs.chars().next().is_some_and(is_word_boundary_char);
-                    let last_char_word =
-                        lhs.chars().last().is_some_and(is_word_boundary_char);
+                    let first_char_word = lhs.chars().next().is_some_and(is_word_boundary_char);
+                    let last_char_word = lhs.chars().last().is_some_and(is_word_boundary_char);
                     let rule = ExactPhraseRule {
                         lhs: lhs.to_string(),
                         lhs_lower: lhs.to_lowercase(),
@@ -1272,7 +1270,10 @@ mod tests {
     fn phrase_prefilter_normalizes_plus_in_required_words() {
         let processor =
             DicProcessor::compile("t.dic".to_string(), "н+ачала бить=начал+а бить\n", "UTF-8");
-        assert_eq!(processor.process("н+ачала бить", false).text, "начал+а бить");
+        assert_eq!(
+            processor.process("н+ачала бить", false).text,
+            "начал+а бить"
+        );
     }
 
     #[test]

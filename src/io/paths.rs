@@ -94,10 +94,7 @@ mod tests {
     #[test]
     fn safe_relative_keeps_normal_subfolders() {
         assert_eq!(
-            safe_relative(
-                Path::new(r"C:\in\Автор\Цикл\book.txt"),
-                Path::new(r"C:\in")
-            ),
+            safe_relative(Path::new(r"C:\in\Автор\Цикл\book.txt"), Path::new(r"C:\in")),
             PathBuf::from(r"Автор\Цикл\book.txt")
         );
     }
@@ -127,7 +124,10 @@ mod tests {
         std::fs::write(&book, "текст").unwrap();
         let lower_base = root.join("mixed");
 
-        assert_eq!(safe_relative(&book, &lower_base), PathBuf::from(r"sub\book.txt"));
+        assert_eq!(
+            safe_relative(&book, &lower_base),
+            PathBuf::from(r"sub\book.txt")
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
