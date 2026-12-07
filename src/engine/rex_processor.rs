@@ -166,14 +166,11 @@ impl RexProcessor {
         chunk: &str,
         mut events: Option<&mut Vec<ReplacementEvent>>,
     ) -> (String, usize) {
-        let mut words = FxHashSet::default();
-        if !self.indexed_blocks.is_empty() {
-            for w in chunk.split(|c: char| !c.is_alphabetic()) {
-                if !w.is_empty() {
-                    words.insert(w.to_lowercase());
-                }
-            }
-        }
+        let mut words = if self.indexed_blocks.is_empty() {
+            FxHashSet::default()
+        } else {
+            indexed_words(chunk)
+        };
 
         let mut current = chunk.to_string();
         let mut current_lower = current.to_lowercase();
@@ -182,6 +179,7 @@ impl RexProcessor {
         let mut has_digit = current.chars().any(char::is_numeric);
         let mut count = 0usize;
 
+        let before_unindexed = count;
         for rule in &self.unindexed_rules {
             self.apply_rule(
                 rule,
@@ -192,9 +190,13 @@ impl RexProcessor {
                 &mut events,
             );
         }
+        if count != before_unindexed {
+            words = indexed_words(&current);
+        }
 
         for block in &self.indexed_blocks {
             if block.keywords.iter().any(|kw| words.contains(kw)) {
+                let before_block = count;
                 for rule in &block.rules {
                     self.apply_rule(
                         rule,
@@ -204,6 +206,11 @@ impl RexProcessor {
                         &mut count,
                         &mut events,
                     );
+                }
+                if count != before_block {
+                    // A replacement can introduce a keyword used by a later
+                    // block; keep the index check in sync with the text.
+                    words = indexed_words(&current);
                 }
             }
         }
@@ -555,6 +562,13 @@ fn requires_digit(pat: &str) -> bool {
     false
 }
 
+fn indexed_words(text: &str) -> FxHashSet<String> {
+    text.split(|c: char| !c.is_alphabetic())
+        .filter(|word| !word.is_empty())
+        .map(|word| word.to_lowercase())
+        .collect()
+}
+
 fn snippet_around(s: &str, start_byte: usize, end_byte: usize) -> String {
     let mut start = start_byte.min(s.len());
     while start > 0 && !s.is_char_boundary(start) {
@@ -699,5 +713,13 @@ mod tests {
         assert_eq!(processor.process("５", false).text, "N");
         assert_eq!(processor.process("٣", false).text, "N");
         assert_eq!(processor.process("7", false).text, "N");
+    }
+
+    #[test]
+    fn keyword_introduced_by_an_earlier_block_enables_the_next_block() {
+        let content = "###bar\nbar=адреса\n###адреса\nадреса=X\n###c1\nc1=1\n###c2\nc2=2\n###c3\nc3=3\n###c4\nc4=4\n";
+        let processor = RexProcessor::compile("t.rex".to_string(), content, "UTF-8");
+        assert_eq!(processor.kind(), DictionaryKind::RegexIndexed);
+        assert_eq!(processor.process("bar", false).text, "X");
     }
 }
