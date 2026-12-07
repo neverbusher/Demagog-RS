@@ -37,8 +37,8 @@ pub fn load_from_path(path: &Path, default_dic_folder: PathBuf) -> (AppSettings,
 
     match AppSettings::from_json(&bytes) {
         Ok(mut settings) => {
-            apply_dic_folder(&mut settings, default_dic_folder);
-            (settings, None)
+            let folder_warning = apply_dic_folder(&mut settings, default_dic_folder);
+            (settings, folder_warning)
         }
         Err(error) => {
             let backup = path.with_extension("json.corrupt");
@@ -67,14 +67,32 @@ fn fallback(default_dic_folder: PathBuf) -> AppSettings {
     }
 }
 
-fn apply_dic_folder(settings: &mut AppSettings, default_dic_folder: PathBuf) {
+fn apply_dic_folder(
+    settings: &mut AppSettings,
+    default_dic_folder: PathBuf,
+) -> Option<AppError> {
     let is_old_demagog = settings
         .dic_folder
         .to_string_lossy()
         .contains("Demagog-x64-Piper");
-    if (!settings.dic_folder.is_dir() || is_old_demagog) && default_dic_folder.is_dir() {
-        settings.dic_folder = default_dic_folder;
+    if settings.dic_folder.is_dir() && !is_old_demagog {
+        return None;
     }
+    if !default_dic_folder.is_dir() {
+        return None;
+    }
+    // A missing folder whose parent is reachable was really deleted: fall back
+    // to the bundled dictionaries. If even the parent is gone (unplugged USB
+    // drive, offline network share) keep the configured path so a transient
+    // outage cannot silently overwrite the user's choice in settings.json.
+    if is_old_demagog || settings.dic_folder.parent().is_some_and(Path::is_dir) {
+        settings.dic_folder = default_dic_folder;
+        return None;
+    }
+    Some(AppError::io(format!(
+        "Папка словарей {} недоступна (диск или сеть отключены). Путь сохранён; выберите папку в настройках.",
+        settings.dic_folder.display()
+    )))
 }
 
 pub fn save(settings: &AppSettings) -> AppResult<()> {
@@ -159,6 +177,25 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(loaded.dic_folder, dir);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreachable_dic_folder_parent_is_kept_with_a_warning() {
+        let dir = temp_dir("folder-unreachable");
+        let path = dir.join("settings.json");
+        let configured = dir.join("disconnected-drive").join("dic");
+        let settings = AppSettings {
+            dic_folder: configured.clone(),
+            ..Default::default()
+        };
+        save_to_path(&settings, &path).expect("save settings");
+
+        let (loaded, warning) = load_from_path(&path, dir.clone());
+
+        assert_eq!(loaded.dic_folder, configured);
+        let warning = warning.expect("unreachable folder must be reported");
+        assert_eq!(warning.failure_kind(), Some(FailureKind::Io));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
