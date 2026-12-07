@@ -9,8 +9,26 @@ use crate::ports::is_cancelled as book_cancelled;
 
 pub(super) const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const MAX_ARCHIVE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// An archive bigger than the total content limit cannot be a useful book
+/// archive and only bloats the central directory read before any entry cap.
+pub(super) const MAX_ARCHIVE_FILE_BYTES: u64 = MAX_ARCHIVE_TOTAL_BYTES;
 
 const CHUNK_BYTES: usize = 64 * 1024;
+
+/// Rejects an oversized archive file before `ZipArchive::new` reads its
+/// central directory into memory.
+pub(super) fn check_archive_file_size(file: &File) -> AppResult<()> {
+    let size = file
+        .metadata()
+        .map_err(|error| AppError::io(format!("Не удалось прочитать размер архива: {error}")))?
+        .len();
+    if size > MAX_ARCHIVE_FILE_BYTES {
+        return Err(AppError::limit_exceeded(format!(
+            "Архив больше допустимых {MAX_ARCHIVE_FILE_BYTES} байт"
+        )));
+    }
+    Ok(())
+}
 
 pub(super) fn cancelled_book() -> AppResult<BookDocument> {
     Err(AppError::cancelled("Загрузка книги отменена"))
@@ -207,6 +225,20 @@ mod tests {
             error.to_string(),
             format!("В EPUB файл «chapter.xhtml» больше допустимых {MAX_ARCHIVE_ENTRY_BYTES} байт")
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn oversized_archive_file_is_rejected_before_parsing() {
+        let path = super::super::test_temp_path("archive-size", "zip");
+        let file = File::create(&path).expect("create archive");
+        file.set_len(MAX_ARCHIVE_FILE_BYTES + 1)
+            .expect("sparse oversized archive");
+
+        let error = check_archive_file_size(&file).expect_err("oversized archive must fail");
+
+        assert_eq!(error.failure_kind(), Some(FailureKind::LimitExceeded));
+        drop(file);
         let _ = std::fs::remove_file(path);
     }
 }

@@ -9,7 +9,8 @@ use crate::ports::{DocumentReader, is_cancelled as book_cancelled};
 
 use super::document_title_from_path;
 use super::limits::{
-    MAX_ARCHIVE_ENTRY_BYTES, cancelled_book, read_limited_with_cancel, read_stream_with_cancel,
+    MAX_ARCHIVE_ENTRY_BYTES, cancelled_book, check_archive_file_size, read_limited_with_cancel,
+    read_stream_with_cancel,
 };
 use super::xml::{decode_xml_with_declared_encoding, extract_xml_paragraphs, xml_element_text};
 
@@ -41,6 +42,7 @@ impl DocumentReader for Fb2DocumentReader {
         let bytes = if name.ends_with(".zip") {
             let file = File::open(path)
                 .map_err(|e| AppError::io(format!("Ошибка открытия архива: {e}")))?;
+            check_archive_file_size(&file)?;
             let mut archive =
                 ZipArchive::new(file).map_err(|e| AppError::archive(format!("Ошибка ZIP: {e}")))?;
             let mut fb2_bytes = Vec::new();

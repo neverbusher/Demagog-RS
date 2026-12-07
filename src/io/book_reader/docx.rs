@@ -12,7 +12,8 @@ use crate::ports::{DocumentReader, is_cancelled as book_cancelled};
 
 use super::document_title_from_path;
 use super::limits::{
-    MAX_ARCHIVE_ENTRY_BYTES, cancelled_book, read_limited_with_cancel, read_zip_entry_optional,
+    MAX_ARCHIVE_ENTRY_BYTES, cancelled_book, check_archive_file_size, read_limited_with_cancel,
+    read_zip_entry_optional,
 };
 use super::xml::{decode_xml_with_declared_encoding, resolve_html_entity, xml_element_text};
 
@@ -40,6 +41,7 @@ impl DocumentReader for DocxDocumentReader {
 
         let file =
             File::open(path).map_err(|e| AppError::io(format!("Ошибка открытия DOCX: {e}")))?;
+        check_archive_file_size(&file)?;
         let mut archive = ZipArchive::new(file)
             .map_err(|e| AppError::archive(format!("Ошибка чтения ZIP/DOCX: {e}")))?;
         if book_cancelled(cancel) {
