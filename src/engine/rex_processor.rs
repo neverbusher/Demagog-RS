@@ -177,7 +177,9 @@ impl RexProcessor {
 
         let mut current = chunk.to_string();
         let mut current_lower = current.to_lowercase();
-        let mut has_digit = current.bytes().any(|b| b.is_ascii_digit());
+        // `\d` is a Unicode decimal digit, so the prefilter must accept any
+        // numeric char, not just ASCII 0-9.
+        let mut has_digit = current.chars().any(char::is_numeric);
         let mut count = 0usize;
 
         for rule in &self.unindexed_rules {
@@ -281,7 +283,7 @@ impl RexProcessor {
 
         *current = next.into_owned();
         *current_lower = current.to_lowercase();
-        *has_digit = current.bytes().any(|b| b.is_ascii_digit());
+        *has_digit = current.chars().any(char::is_numeric);
         *count += 1;
     }
 }
@@ -689,5 +691,13 @@ mod tests {
             assert_eq!(block.rules.len(), 1);
             assert_eq!(block.rules[0].replacement, format!("ЗАМЕНА{i}"));
         }
+    }
+
+    #[test]
+    fn unicode_digit_is_not_skipped_by_the_digit_prefilter() {
+        let processor = RexProcessor::compile("t.rex".to_string(), "\\d=N\n", "UTF-8");
+        assert_eq!(processor.process("５", false).text, "N");
+        assert_eq!(processor.process("٣", false).text, "N");
+        assert_eq!(processor.process("7", false).text, "N");
     }
 }
