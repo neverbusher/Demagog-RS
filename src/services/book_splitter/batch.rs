@@ -59,7 +59,9 @@ pub(crate) fn run_split_batch_with_confirmation(
     confirm_large_export: Option<&dyn Fn(usize) -> bool>,
 ) -> BatchOutcome {
     let mut counts = BatchCounts::default();
-    let mut used: HashSet<String> = HashSet::new();
+    // Reserve every queued source up front: when the output folder overlaps the
+    // input tree, a part must never overwrite a book that is still in the queue.
+    let mut used: HashSet<String> = inputs.iter().map(|input| target_key(&input.path)).collect();
     let mut used_dirs: HashSet<String> = HashSet::new();
     let total = inputs.len();
     for (index, input) in inputs.iter().enumerate() {
@@ -487,6 +489,41 @@ mod tests {
             let failure = expect_failure(error, FailureKind::Io);
             assert_eq!(error.to_string(), failure.message);
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overlapping_output_folder_does_not_overwrite_a_queued_source() {
+        let root = temp_dir("overlap-queued-source");
+        let book = input(&root, "Глава 1\nТекст.\nГлава 2\nЕщё текст.");
+        let original = std::fs::read_to_string(&book.path).unwrap();
+        let mut split_config = config(Some(root.clone()));
+        split_config.subfolder = false;
+        split_config.template = "%FileName%".to_string();
+        split_config.add_number = false;
+
+        let outcome = run_split_batch(
+            std::slice::from_ref(&book),
+            &CompositeBookReader::new(),
+            &split_config,
+            None,
+            None,
+        );
+
+        assert_eq!(
+            outcome,
+            BatchOutcome::Completed(BatchCounts {
+                succeeded: 1,
+                failed: 0,
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(&book.path).unwrap(),
+            original,
+            "a queued source must never be overwritten by a generated part"
+        );
+        assert!(root.join("book (2).txt").exists());
+        assert!(root.join("book (3).txt").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

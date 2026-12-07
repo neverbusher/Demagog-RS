@@ -87,7 +87,9 @@ pub fn run_batch(
     })?;
 
     let mut counts = BatchCounts::default();
-    let mut used: HashSet<String> = HashSet::new();
+    // Reserve every queued source up front: when the output folder overlaps the
+    // input tree, a result must never overwrite a book that is still in the queue.
+    let mut used: HashSet<String> = files.iter().map(|input| target_key(&input.path)).collect();
     let total = files.len();
     for (index, input) in files.iter().enumerate() {
         if is_cancelled(cancel) {
@@ -1342,6 +1344,44 @@ mod tests {
             "Вторая."
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overlapping_output_folder_does_not_overwrite_the_source() {
+        let root = temp_dir("overlap-source");
+        let input = root.join("in");
+        std::fs::create_dir_all(&input).unwrap();
+        let book = write_book(&input, "alpha.txt", "Глава первая\n\nТекст.");
+        let original = std::fs::read_to_string(&book).unwrap();
+
+        let outcome = run_batch(
+            &flat(std::slice::from_ref(&book)),
+            &CompositeBookReader::new(),
+            &[],
+            &pipeline(),
+            &options(input.clone()),
+            None,
+            None,
+        )
+        .expect("batch runs");
+
+        assert_eq!(
+            outcome,
+            BatchOutcome::Completed(BatchCounts {
+                succeeded: 1,
+                failed: 0,
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(&book).unwrap(),
+            original,
+            "a queued source must never be overwritten by its own result"
+        );
+        assert_eq!(
+            std::fs::read_to_string(input.join("alpha (2).txt")).unwrap(),
+            "Глава первая.\nТекст."
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
