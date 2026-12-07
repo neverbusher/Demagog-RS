@@ -44,6 +44,7 @@ impl DocumentReader for Fb2DocumentReader {
             let mut archive =
                 ZipArchive::new(file).map_err(|e| AppError::archive(format!("Ошибка ZIP: {e}")))?;
             let mut fb2_bytes = Vec::new();
+            let mut first_error: Option<AppError> = None;
             for i in 0..archive.len() {
                 if book_cancelled(cancel) {
                     return cancelled_book();
@@ -54,21 +55,35 @@ impl DocumentReader for Fb2DocumentReader {
                 let entry_name = entry.name().to_string();
                 if entry_name.to_ascii_lowercase().ends_with(".fb2") {
                     if entry.size() > MAX_ARCHIVE_ENTRY_BYTES {
-                        return Err(AppError::limit_exceeded(format!(
-                            "FB2 в архиве больше допустимых {MAX_ARCHIVE_ENTRY_BYTES} байт"
-                        )));
+                        first_error.get_or_insert_with(|| {
+                            AppError::limit_exceeded(format!(
+                                "FB2 в архиве больше допустимых {MAX_ARCHIVE_ENTRY_BYTES} байт"
+                            ))
+                        });
+                        continue;
                     }
-                    fb2_bytes = read_limited_with_cancel(
+                    match read_limited_with_cancel(
                         entry,
                         &entry_name,
                         MAX_ARCHIVE_ENTRY_BYTES,
                         cancel,
-                    )?;
-                    break;
+                    ) {
+                        Ok(bytes) if !bytes.is_empty() => {
+                            fb2_bytes = bytes;
+                            break;
+                        }
+                        Ok(_) => continue,
+                        Err(error) if error.is_cancelled() => return Err(error),
+                        Err(error) => {
+                            first_error.get_or_insert(error);
+                        }
+                    }
                 }
             }
             if fb2_bytes.is_empty() {
-                return Err(AppError::invalid_data("Внутри архива не найден .fb2 файл"));
+                return Err(first_error.unwrap_or_else(|| {
+                    AppError::invalid_data("Внутри архива не найден .fb2 файл")
+                }));
             }
             fb2_bytes
         } else {
@@ -265,5 +280,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(doc.headings.len(), 1);
         assert!(doc.raw_text[doc.headings[0].offset..].starts_with("Глава"));
+    }
+
+    fn write_fb2_zip(path: &Path, entries: &[(&str, &str)]) {
+        use std::io::Write;
+        let file = File::create(path).expect("create zip");
+        let mut archive = zip::ZipWriter::new(file);
+        for (name, content) in entries {
+            archive
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .expect("start entry");
+            archive
+                .write_all(content.as_bytes())
+                .expect("write entry");
+        }
+        archive.finish().expect("finish zip");
+    }
+
+    #[test]
+    fn empty_first_fb2_member_does_not_hide_a_later_book() {
+        let path = test_temp_path("fb2-first-empty", "zip");
+        write_fb2_zip(
+            &path,
+            &[
+                ("empty.fb2", ""),
+                (
+                    "book.fb2",
+                    "<FictionBook><body><p>Текст книги.</p></body></FictionBook>",
+                ),
+            ],
+        );
+
+        let doc = Fb2DocumentReader
+            .read_document(&path)
+            .expect("later FB2 member is the book");
+
+        assert!(doc.raw_text.contains("Текст книги."));
+        let _ = std::fs::remove_file(path);
     }
 }
