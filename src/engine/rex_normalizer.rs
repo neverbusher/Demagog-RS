@@ -83,6 +83,11 @@ pub fn normalize_rex_replacement(raw: &str) -> String {
                 continue;
             }
         } else if chars[i] == '\\' && i + 1 < chars.len() {
+            if let Some((decoded, consumed)) = decode_hex_escape(&chars[i..]) {
+                out.push_str(&decoded);
+                i += consumed;
+                continue;
+            }
             match chars[i + 1] {
                 'r' => out.push('\r'),
                 'n' => out.push('\n'),
@@ -99,6 +104,45 @@ pub fn normalize_rex_replacement(raw: &str) -> String {
     }
 
     out
+}
+
+/// Decodes a hex escape at the start of `chars` (`\xHH`, `\x{...}`, `\uHHHH`
+/// or `\u{...}`) into replacement text. A decoded `$` is doubled so it stays
+/// literal during replacement expansion. `\x88` keeps the CP1251 euro meaning
+/// the pattern normalizer already assigns to it.
+fn decode_hex_escape(chars: &[char]) -> Option<(String, usize)> {
+    let marker = *chars.get(1)?;
+    if marker != 'x' && marker != 'u' {
+        return None;
+    }
+    let (digits, consumed) = if chars.get(2) == Some(&'{') {
+        let close = chars[3..].iter().position(|ch| *ch == '}')? + 3;
+        (&chars[3..close], close + 1)
+    } else {
+        let width = if marker == 'x' { 2 } else { 4 };
+        let end = 2 + width;
+        if chars.len() < end {
+            return None;
+        }
+        (&chars[2..end], end)
+    };
+    if digits.is_empty() || !digits.iter().all(char::is_ascii_hexdigit) {
+        return None;
+    }
+    let code = u32::from_str_radix(&digits.iter().collect::<String>(), 16).ok()?;
+    let decoded = char::from_u32(code)?;
+    let decoded = if marker == 'x' && consumed == 4 && code == 0x88 {
+        '€'
+    } else {
+        decoded
+    };
+    let mut out = String::new();
+    if decoded == '$' {
+        out.push_str("$$");
+    } else {
+        out.push(decoded);
+    }
+    Some((out, consumed))
 }
 
 #[cfg(test)]
@@ -131,5 +175,15 @@ mod tests {
     fn keeps_regex_anchor_escapes() {
         assert_eq!(normalize_rex_pattern(r"\Aслово").0, r"\Aслово");
         assert_eq!(normalize_rex_pattern(r"слово\z").0, r"слово\z");
+    }
+
+    #[test]
+    fn decodes_hex_escapes_in_replacement() {
+        assert_eq!(normalize_rex_replacement(r"\x24"), "$$");
+        assert_eq!(normalize_rex_replacement(r"\u0410"), "А");
+        assert_eq!(normalize_rex_replacement(r"\u{1F600}"), "😀");
+        assert_eq!(normalize_rex_replacement(r"\x{41}"), "A");
+        assert_eq!(normalize_rex_replacement(r"\x88"), "€");
+        assert_eq!(normalize_rex_replacement(r"\xZZ"), "xZZ");
     }
 }
