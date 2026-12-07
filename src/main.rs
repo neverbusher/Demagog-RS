@@ -46,6 +46,13 @@ fn main() {
 
     let dic_folder = locate_default_dic_folder();
 
+    // One GUI instance per session; a second launch focuses the first window.
+    // CLI modes above are intentionally not affected.
+    let _single_instance = match ui::single_instance::acquire() {
+        Some(guard) => guard,
+        None => return,
+    };
+
     #[cfg(feature = "sw")]
     {
         if let Err(err) = ui::sw::run(dic_folder) {
