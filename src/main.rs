@@ -41,8 +41,7 @@ fn main() {
         std::process::exit(run_dictionary_check());
     }
     if args.iter().any(|a| a == "--bench" || a == "--cli") {
-        run_cli_or_bench(&args);
-        std::process::exit(0);
+        std::process::exit(run_cli_or_bench(&args));
     }
 
     let dic_folder = locate_default_dic_folder();
@@ -192,11 +191,17 @@ fn run_dictionary_check() -> i32 {
     }
 }
 
-fn run_cli_or_bench(args: &[String]) {
+fn run_cli_or_bench(args: &[String]) -> i32 {
     let dic_folder = locate_default_dic_folder();
     println!("Загрузка словарей из {}...", dic_folder.display());
     let t0 = Instant::now();
-    let report = load_dictionaries_parallel(&dic_folder).expect("Ошибка загрузки словарей");
+    let report = match load_dictionaries_parallel(&dic_folder) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("Ошибка загрузки словарей: {error}");
+            return 1;
+        }
+    };
     let DictionaryLoadReport { compiled, errors } = report;
     for err in &errors {
         eprintln!("Пропущен словарь: {err}");
@@ -209,16 +214,22 @@ fn run_cli_or_bench(args: &[String]) {
         t0.elapsed().as_millis()
     );
 
-    let input_path = args
-        .windows(2)
-        .find(|w| w[0] == "--input" || w[0] == "-i")
-        .map(|w| PathBuf::from(&w[1]))
-        .expect("Укажите входной файл через --input <путь>");
+    let input_path = match cli_input_path(args) {
+        Ok(path) => path,
+        Err(message) => {
+            eprintln!("{message}");
+            return 2;
+        }
+    };
 
     let reader = CompositeBookReader::new();
-    let doc = reader
-        .read_document(&input_path)
-        .expect("Не удалось прочитать тестовую книгу");
+    let doc = match reader.read_document(&input_path) {
+        Ok(doc) => doc,
+        Err(error) => {
+            eprintln!("Не удалось прочитать тестовую книгу: {error}");
+            return 1;
+        }
+    };
     println!(
         "Книга: «{}» ({} байт / {} символов)",
         doc.title,
@@ -247,11 +258,11 @@ fn run_cli_or_bench(args: &[String]) {
         Ok(result) => result,
         Err(AppError::Cancelled(_)) => {
             eprintln!("Обработка отменена");
-            return;
+            return 1;
         }
         Err(error) => {
             eprintln!("{error}");
-            return;
+            return 1;
         }
     };
 
@@ -295,10 +306,25 @@ fn run_cli_or_bench(args: &[String]) {
         .find(|w| w[0] == "--output" || w[0] == "-o")
         .map(|w| PathBuf::from(&w[1]))
     {
-        std::fs::write(&out_path, &result.processed_text)
-            .expect("Не удалось записать выходной файл");
+        if let Err(error) = std::fs::write(&out_path, &result.processed_text) {
+            eprintln!(
+                "Не удалось записать выходной файл {}: {error}",
+                out_path.display()
+            );
+            return 1;
+        }
         println!("Результат сохранён в {}", out_path.display());
     }
+    0
+}
+
+fn cli_input_path(args: &[String]) -> Result<PathBuf, String> {
+    args.windows(2)
+        .find(|window| window[0] == "--input" || window[0] == "-i")
+        .map(|window| PathBuf::from(&window[1]))
+        .ok_or_else(|| {
+            "Укажите входной файл через --input <путь>".to_string()
+        })
 }
 
 fn cleanup_config_from_args(args: &[String]) -> TextCleanupConfig {
@@ -340,5 +366,15 @@ mod tests {
         let config = cleanup_config_from_args(&args(&["--cli", "--line-periods"]));
         assert!(!config.remove_empty_lines);
         assert!(config.add_line_end_periods);
+    }
+
+    #[test]
+    fn cli_input_path_requires_a_value() {
+        assert!(cli_input_path(&args(&["--cli"])).is_err());
+        assert!(cli_input_path(&args(&["--cli", "--input"])).is_err());
+        assert_eq!(
+            cli_input_path(&args(&["--input", "book.txt"])).unwrap(),
+            PathBuf::from("book.txt")
+        );
     }
 }
