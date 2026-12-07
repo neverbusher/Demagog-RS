@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::*;
 use crate::domain::{AppError, BatchQueueEntry, BatchSettings};
 use crate::services::batch::{BatchInput, BatchOptions, BatchOutcome, BatchOutputs, run_batch};
@@ -130,9 +132,19 @@ pub(super) fn restore_queue(entries: &[BatchQueueEntry]) -> (Vec<BatchItem>, usi
 pub(super) fn collect_books_recursive(dir: &Path, exclude: Option<&Path>) -> Vec<PathBuf> {
     let exclude = exclude.filter(|ex| *ex != dir && ex.starts_with(dir));
     let mut books = Vec::new();
+    let mut visited = HashSet::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
         if exclude.is_some_and(|ex| current.starts_with(ex)) {
+            continue;
+        }
+        // Junctions and symlinks are followed by `is_dir`, so a self-link would
+        // queue the same subtree at every nesting level. Canonical paths make
+        // each real directory visited exactly once.
+        let Ok(canonical) = std::fs::canonicalize(&current) else {
+            continue;
+        };
+        if !visited.insert(canonical) {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&current) else {
@@ -516,5 +528,38 @@ mod tests {
             batch_setup_error(Ok(BatchOutcome::Completed(Default::default()))),
             None
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_scan_visits_a_junction_loop_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "demagog-junction-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("book.txt");
+        std::fs::write(&book, "текст").unwrap();
+        let junction = dir.join("loop");
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "could not create a junction");
+
+        let books = collect_books_recursive(&dir, None);
+
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", "rmdir"])
+            .arg(&junction)
+            .status();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(books, vec![book]);
     }
 }
