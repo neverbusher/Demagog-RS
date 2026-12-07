@@ -788,9 +788,13 @@ fn is_single_word_token(s: &str) -> bool {
 }
 
 fn extract_alpha_words(s: &str) -> Vec<String> {
-    s.split(|c: char| !c.is_alphabetic())
-        .filter(|w| w.chars().count() >= 2)
-        .map(|w| w.to_lowercase())
+    s.split(|c: char| !c.is_alphabetic() && c != '+')
+        .filter_map(|word| {
+            // Text words are compared with '+' stripped, so dictionary words
+            // must be normalized the same way or `н+ачала` never prefilters.
+            let cleaned = word.replace('+', "").to_lowercase();
+            (cleaned.chars().count() >= 2).then_some(cleaned)
+        })
         .collect()
 }
 
@@ -1249,5 +1253,12 @@ mod tests {
     fn case_insensitive_phrase_handles_case_changing_byte_lengths() {
         let processor = DicProcessor::compile("t.dic".to_string(), "ß ы=X\n", "UTF-8");
         assert_eq!(processor.process("İ ẞ ы", false).text, "İ X");
+    }
+
+    #[test]
+    fn phrase_prefilter_normalizes_plus_in_required_words() {
+        let processor =
+            DicProcessor::compile("t.dic".to_string(), "н+ачала бить=начал+а бить\n", "UTF-8");
+        assert_eq!(processor.process("н+ачала бить", false).text, "начал+а бить");
     }
 }
