@@ -116,6 +116,14 @@ impl DemagogApp {
                         }
                     }
                 }
+                if self.batch.running {
+                    self.batch.running = false;
+                    for item in &mut self.batch.items {
+                        if matches!(item.status, batch::BatchItemStatus::Running) {
+                            item.status = batch::BatchItemStatus::Queued;
+                        }
+                    }
+                }
             }
             drop(rx);
         } else {

@@ -3138,3 +3138,25 @@ fn recovery_offer_restores_the_unsaved_editor_state() {
     assert!(harness.state().recovery.offer.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn worker_disconnect_requeues_running_batch_items() {
+    let mut app = ui_test_app("", "", Vec::new());
+    let (tx, rx) = mpsc::channel::<WorkerMessage>();
+    drop(tx);
+    app.worker.rx = Some(rx);
+    app.batch.running = true;
+    app.batch.items = vec![batch::BatchItem {
+        path: PathBuf::from("book.txt"),
+        base_dir: PathBuf::from("."),
+        status: batch::BatchItemStatus::Running,
+    }];
+
+    app.poll_worker();
+
+    assert!(!app.batch.running);
+    assert!(matches!(
+        app.batch.items[0].status,
+        batch::BatchItemStatus::Queued
+    ));
+}
