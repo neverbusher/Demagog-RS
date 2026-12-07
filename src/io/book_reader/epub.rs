@@ -180,8 +180,39 @@ fn fallback_epub_entries(archive: &mut ZipArchive<File>) -> Vec<String> {
                 && !is_epub_navigation(name)
         })
         .collect();
-    entries.sort();
+    // Reading order, not lexicographic order: chapter2 must precede chapter10.
+    entries.sort_by_cached_key(|name| natural_key(name));
     entries
+}
+
+/// Lowercased name with every decimal run zero-padded to 20 digits, so plain
+/// string ordering compares numbers numerically (`chapter2` < `chapter10`).
+fn natural_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len() + 16);
+    let mut digits = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+            continue;
+        }
+        flush_digit_run(&mut key, &mut digits);
+        key.extend(ch.to_lowercase());
+    }
+    flush_digit_run(&mut key, &mut digits);
+    key
+}
+
+fn flush_digit_run(key: &mut String, digits: &mut String) {
+    if digits.is_empty() {
+        return;
+    }
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        key.push('0');
+    } else {
+        key.push_str(&format!("{trimmed:0>20}"));
+    }
+    digits.clear();
 }
 
 fn epub_rootfile_path(bytes: &[u8]) -> AppResult<Option<String>> {
@@ -934,5 +965,14 @@ mod tests {
         assert_eq!(doc.headings[0].title, "Глава 1");
         assert_eq!(doc.headings[1].title, "Глава 2");
         assert!(doc.raw_text[doc.headings[1].offset..].starts_with("Глава 2"));
+    }
+
+    #[test]
+    fn fallback_entry_order_is_natural() {
+        assert!(natural_key("chapter2.xhtml") < natural_key("chapter10.xhtml"));
+        assert!(
+            natural_key("Part 2/Chapter 3.xhtml") < natural_key("Part 10/Chapter 1.xhtml")
+        );
+        assert_eq!(natural_key("Chapter 02"), natural_key("chapter 2"));
     }
 }
