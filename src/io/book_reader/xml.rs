@@ -251,36 +251,47 @@ fn decode_xml_entities(text: &quick_xml::events::BytesText<'_>) -> String {
             out.push_str(&String::from_utf8_lossy(&bytes[start..i]));
             continue;
         }
-        let semicolon = bytes[i + 1..]
-            .iter()
-            .position(|byte| *byte == b';')
-            .map(|pos| i + 1 + pos);
-        if let Some(end) = semicolon {
-            let name = std::str::from_utf8(&bytes[i + 1..end]).unwrap_or("");
-            let decoded: Option<String> = if let Some(hex) = name.strip_prefix("#x") {
-                u32::from_str_radix(hex, 16)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|ch| ch.to_string())
-            } else if let Some(decimal) = name.strip_prefix('#') {
-                decimal
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|ch| ch.to_string())
-            } else {
-                resolve_html_entity(name).map(str::to_string)
-            };
-            if let Some(decoded) = decoded {
-                out.push_str(&decoded);
-                i = end + 1;
-                continue;
-            }
+
+        // Entity names are ASCII alphanumerics or a leading '#'. The scan stops
+        // at the first other byte, so a run of '&' characters is never rescanned
+        // and the whole pass stays linear.
+        let name_start = i + 1;
+        let mut end = name_start;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'#') {
+            end += 1;
+        }
+        if end > name_start
+            && end < bytes.len()
+            && bytes[end] == b';'
+            && let Some(decoded) = std::str::from_utf8(&bytes[name_start..end])
+                .ok()
+                .and_then(decode_entity_name)
+        {
+            out.push_str(&decoded);
+            i = end + 1;
+            continue;
         }
         out.push('&');
         i += 1;
     }
     out
+}
+
+fn decode_entity_name(name: &str) -> Option<String> {
+    if let Some(hex) = name.strip_prefix("#x") {
+        u32::from_str_radix(hex, 16)
+            .ok()
+            .and_then(char::from_u32)
+            .map(|ch| ch.to_string())
+    } else if let Some(decimal) = name.strip_prefix('#') {
+        decimal
+            .parse::<u32>()
+            .ok()
+            .and_then(char::from_u32)
+            .map(|ch| ch.to_string())
+    } else {
+        resolve_html_entity(name).map(str::to_string)
+    }
 }
 
 /// Resolves XML predefined entities plus the HTML named entities common in
@@ -481,5 +492,12 @@ mod tests {
         let xml = "<html><body><p>До<![CDATA[внутри]]>после</p></body></html>";
         let text = extract_xml_paragraphs(xml, &["p"], &[], None, None).expect("well-formed XML");
         assert_eq!(text, "Довнутрипосле");
+    }
+
+    #[test]
+    fn invalid_entities_keep_ampersands_and_later_entities_work() {
+        let xml = "<html><body><p>A &&amp; B &bad; C &noend</p></body></html>";
+        let text = extract_xml_paragraphs(xml, &["p"], &[], None, None).expect("well-formed XML");
+        assert_eq!(text, "A && B &bad; C &noend");
     }
 }
