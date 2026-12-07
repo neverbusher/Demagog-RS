@@ -3040,3 +3040,101 @@ fn knigorez_headings_invalidated_when_source_text_cleared() {
         "TOC checkbox must be disabled when the book has no headings"
     );
 }
+
+fn temp_recovery_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "demagog-recovery-ui-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn recovery_snapshot() -> RecoverySnapshot {
+    RecoverySnapshot {
+        version: recovery_store::RECOVERY_VERSION,
+        saved_at_unix: recovery_store::now_unix(),
+        title: "Восстановленная книга".to_string(),
+        source_path: Some(PathBuf::from(r"C:\books\book.fb2")),
+        source_text: "восстановленный исходник".to_string(),
+        source_dirty: true,
+        processed_text: "восстановленный результат".to_string(),
+        chunks: vec!["восстановленный результат".to_string()],
+        raw_pipeline_output: "восстановленный результат".to_string(),
+        result_dirty: true,
+        result_stale: false,
+        result_edited: true,
+        result_chunks_stale: false,
+        stress_format: StressFormat::PlusBeforeVowel,
+        headings: Vec::new(),
+    }
+}
+
+#[test]
+fn preserve_unsaved_work_writes_a_recovery_snapshot() {
+    let dir = temp_recovery_dir("preserve");
+    let mut app = ui_test_app("исходник", "результат", vec!["результат".to_string()]);
+    app.recovery.path = dir.join("recovery.json");
+    app.editor.source_dirty = true;
+    app.editor.result_state.mark_edited();
+
+    app.preserve_unsaved_work();
+
+    let (snapshot, warning) = recovery_store::load_from_path(&app.recovery.path);
+    assert!(warning.is_none());
+    let snapshot = snapshot.expect("unsaved work must be preserved");
+    assert_eq!(snapshot.source_text, "исходник");
+    assert_eq!(snapshot.processed_text, "результат");
+    assert!(snapshot.source_dirty);
+    assert!(snapshot.result_dirty);
+    assert!(snapshot.result_edited);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clean_editor_does_not_write_a_recovery_snapshot() {
+    let dir = temp_recovery_dir("clean");
+    let mut app = ui_test_app("исходник", "", Vec::new());
+    app.recovery.path = dir.join("recovery.json");
+
+    app.preserve_unsaved_work();
+
+    assert!(!app.recovery.path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn recovery_offer_restores_the_unsaved_editor_state() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let dir = temp_recovery_dir("offer");
+    let mut app = ui_test_app("текущий текст", "", Vec::new());
+    app.recovery.path = dir.join("recovery.json");
+    app.recovery.offer = Some(recovery_snapshot());
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 900.0))
+        .build_ui_state(|ui, app: &mut DemagogApp| app.update_ui(ui), app);
+    harness.run();
+    harness.get_by_label("♻ Восстановить").click();
+    harness.run();
+
+    assert_eq!(
+        harness.state().editor.document.raw_text,
+        "восстановленный исходник"
+    );
+    assert_eq!(
+        harness.state().editor.document.processed_text,
+        "восстановленный результат"
+    );
+    assert!(harness.state().editor.source_dirty);
+    assert!(harness.state().editor.result_state.is_dirty());
+    assert_eq!(harness.state().view.active_tab, ActiveTab::ProcessedText);
+    assert!(harness.state().recovery.offer.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

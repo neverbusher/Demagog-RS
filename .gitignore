@@ -4,6 +4,9 @@
 /Demagog-RS-cpu.exe
 /settings.json
 /settings.json.corrupt
+/recovery.json
+/recovery.json.tmp
+/recovery.json.corrupt
 /PROBLEMS.md
 /dist/
 /dic.rar

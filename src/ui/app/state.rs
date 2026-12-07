@@ -1,9 +1,11 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use super::{ActiveTab, CheckReport, FindMatches, StatusLevel};
 use crate::domain::{BookDocument, PipelineReport, StressFormat};
+use crate::io::recovery_store::{self, RecoverySnapshot};
 
 #[derive(Debug, Clone)]
 pub(super) struct ResultState {
@@ -69,6 +71,21 @@ impl ResultState {
 
     pub(super) fn mark_stale(&mut self) {
         self.stale = true;
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        dirty: bool,
+        stale: bool,
+        edited: bool,
+        chunks_stale: bool,
+        format: StressFormat,
+    ) {
+        self.dirty = dirty;
+        self.stale = stale;
+        self.edited = edited;
+        self.chunks_stale = chunks_stale;
+        self.format = format;
     }
 
     pub(super) fn is_dirty(&self) -> bool {
@@ -170,6 +187,7 @@ pub(super) struct ViewState {
     pub(super) focus_find: bool,
     pub(super) last_window_title: String,
     pub(super) window_icon_applied: bool,
+    pub(super) discard_unsaved_on_exit: bool,
 }
 
 impl Default for ViewState {
@@ -186,6 +204,7 @@ impl Default for ViewState {
             focus_find: false,
             last_window_title: "Demagog-RS".to_string(),
             window_icon_applied: false,
+            discard_unsaved_on_exit: false,
         }
     }
 }
@@ -201,6 +220,22 @@ impl ViewState {
         self.last_copied_chunk = None;
         self.dic_search_filter.clear();
         self.focus_find = false;
+        self.discard_unsaved_on_exit = false;
+    }
+}
+
+/// Where an unsaved-work snapshot is stored and what the startup offer shows.
+pub(super) struct RecoveryState {
+    pub(super) path: PathBuf,
+    pub(super) offer: Option<RecoverySnapshot>,
+}
+
+impl Default for RecoveryState {
+    fn default() -> Self {
+        Self {
+            path: recovery_store::recovery_path(),
+            offer: None,
+        }
     }
 }
 

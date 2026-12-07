@@ -6,11 +6,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::domain::{
-    AppSettings, BookDocument, ChunkConfig, ChunksExportPayload, DictionaryMeta, DictionaryTag,
-    PipelineProgress, PipelineReport, StressFormat, ThemeMode,
+    AppSettings, BookDocument, BookHeading, ChunkConfig, ChunksExportPayload, DictionaryMeta,
+    DictionaryTag, PipelineProgress, PipelineReport, StressFormat, ThemeMode,
 };
 use crate::engine::loader::{DictionaryLoadReport, load_dictionaries_parallel_with_cancel};
 use crate::io::book_reader::{CompositeBookReader, SUPPORTED_BOOK_FORMATS, can_read_book};
+use crate::io::recovery_store::{self, RecoverySnapshot};
 use crate::io::settings_store;
 use crate::ports::{DocumentReader, StressFormatter, TextChunker, TextProcessor};
 use crate::presentation;
@@ -29,7 +30,10 @@ mod worker;
 
 #[cfg(test)]
 use state::ResultState;
-use state::{DiffState, EditorState, ProcessingSnapshot, ProcessingState, SearchState, ViewState};
+use state::{
+    DiffState, EditorState, ProcessingSnapshot, ProcessingState, RecoveryState, SearchState,
+    ViewState,
+};
 use worker::{WorkerMessage, WorkerOutcome, classify_worker_result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -50,6 +54,13 @@ enum StatusLevel {
     Success,
     Warning,
     Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecoveryAction {
+    Restore,
+    Later,
+    Delete,
 }
 
 fn text_mutations_enabled(is_busy: bool) -> bool {
@@ -83,6 +94,7 @@ pub struct DemagogApp {
     diff: DiffState,
     batch: batch::BatchState,
     splitter: splitter::SplitterState,
+    recovery: RecoveryState,
 }
 
 impl DemagogApp {
@@ -117,12 +129,17 @@ impl DemagogApp {
         let document = Self::sample_book_document();
 
         let mut app = Self::from_parts(settings, document);
+        let (recovery_offer, recovery_warning) = recovery_store::load();
+        app.recovery.offer = recovery_offer;
         app.set_status(
             StatusLevel::Info,
             "Загрузка и компиляция словарей на всех ядрах CPU...",
         );
         app.reload_dictionaries_async(egui_ctx);
         if let Some(warning) = settings_warning {
+            app.set_status(StatusLevel::Error, warning.to_string());
+        }
+        if let Some(warning) = recovery_warning {
             app.set_status(StatusLevel::Error, warning.to_string());
         }
         let missing = app
@@ -170,6 +187,7 @@ impl DemagogApp {
             diff: DiffState::default(),
             batch: batch_state,
             splitter: splitter::SplitterState::default(),
+            recovery: RecoveryState::default(),
         }
     }
 
@@ -1363,12 +1381,144 @@ impl DemagogApp {
     }
 
     pub(crate) fn shutdown(&mut self) {
+        if !self.view.discard_unsaved_on_exit {
+            self.preserve_unsaved_work();
+        }
         self.sync_disabled_dictionaries();
         self.save_settings();
         // Releasing millions of dictionary strings takes seconds on Windows.
         // The process is exiting, so skip the destructor walk and let the OS
         // reclaim the heap during normal backend teardown.
         std::mem::forget(std::mem::take(&mut self.dictionaries));
+    }
+
+    /// Writes the unsaved editor state before an exit that never reached the
+    /// usual confirmation dialog (the software backend closes immediately).
+    fn preserve_unsaved_work(&mut self) {
+        if !self.has_unsaved_work() {
+            return;
+        }
+        let snapshot = RecoverySnapshot {
+            version: recovery_store::RECOVERY_VERSION,
+            saved_at_unix: recovery_store::now_unix(),
+            title: self.editor.document.title.clone(),
+            source_path: self.editor.document.source_path.clone(),
+            source_text: self.editor.document.raw_text.clone(),
+            source_dirty: self.editor.source_dirty,
+            processed_text: self.editor.document.processed_text.clone(),
+            chunks: self.editor.document.chunks.clone(),
+            raw_pipeline_output: self.editor.raw_pipeline_output.clone(),
+            result_dirty: self.editor.result_state.is_dirty(),
+            result_stale: self.editor.result_state.is_stale(),
+            result_edited: self.editor.result_state.is_edited(),
+            result_chunks_stale: self.editor.result_state.is_chunks_stale(),
+            stress_format: self.editor.result_state.format(),
+            headings: self
+                .editor
+                .document
+                .headings
+                .iter()
+                .map(|heading| (heading.offset, heading.title.clone()))
+                .collect(),
+        };
+        if let Err(error) = recovery_store::save_to_path(&snapshot, &self.recovery.path) {
+            eprintln!("Не удалось сохранить несохранённую работу: {error}");
+        }
+    }
+
+    fn restore_recovery(&mut self, snapshot: RecoverySnapshot) {
+        let headings = snapshot
+            .headings
+            .into_iter()
+            .map(|(offset, title)| BookHeading { offset, title })
+            .collect();
+        let document = BookDocument {
+            title: snapshot.title,
+            source_path: snapshot.source_path,
+            raw_text: snapshot.source_text,
+            processed_text: snapshot.processed_text,
+            chunks: snapshot.chunks,
+            headings,
+        };
+        self.editor = EditorState::new(document, snapshot.stress_format);
+        self.editor.source_dirty = snapshot.source_dirty;
+        self.editor.raw_pipeline_output = snapshot.raw_pipeline_output;
+        self.editor.result_state.restore(
+            snapshot.result_dirty,
+            snapshot.result_stale,
+            snapshot.result_edited,
+            snapshot.result_chunks_stale,
+            snapshot.stress_format,
+        );
+        self.processing = ProcessingState::default();
+        self.view.active_tab = if snapshot.result_dirty {
+            ActiveTab::ProcessedText
+        } else {
+            ActiveTab::RawText
+        };
+        self.search.find_dirty = true;
+    }
+
+    fn show_recovery_offer(&mut self, ctx: &egui::Context) {
+        let Some(snapshot) = self.recovery.offer.clone() else {
+            return;
+        };
+        let mut action = None;
+        egui::Modal::new(egui::Id::new("recovery_offer")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.heading("♻ Найдена несохранённая работа");
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("Книга: «{}»", snapshot.title)).strong());
+            if let Some(path) = &snapshot.source_path {
+                ui.label(RichText::new(path.display().to_string()).weak());
+            }
+            ui.label(format!(
+                "Сохранено {} · исходный текст: {} симв. · результат: {} симв.",
+                recovery_age_label(snapshot.saved_at_unix),
+                snapshot.source_text.chars().count(),
+                snapshot.processed_text.chars().count()
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("♻ Восстановить").clicked() {
+                    action = Some(RecoveryAction::Restore);
+                }
+                if ui.button("Позже").clicked() {
+                    action = Some(RecoveryAction::Later);
+                }
+                if ui.button("🗑 Удалить").clicked() {
+                    action = Some(RecoveryAction::Delete);
+                }
+            });
+        });
+
+        match action {
+            Some(RecoveryAction::Restore) => {
+                self.restore_recovery(snapshot);
+                self.recovery.offer = None;
+                match recovery_store::clear_at(&self.recovery.path) {
+                    Ok(()) => {
+                        self.set_status(StatusLevel::Success, "Несохранённая работа восстановлена")
+                    }
+                    Err(error) => self.set_status(
+                        StatusLevel::Error,
+                        format!("Работа восстановлена, но файл не удалён: {error}"),
+                    ),
+                }
+            }
+            Some(RecoveryAction::Later) => self.recovery.offer = None,
+            Some(RecoveryAction::Delete) => {
+                self.recovery.offer = None;
+                match recovery_store::clear_at(&self.recovery.path) {
+                    Ok(()) => self.set_status(StatusLevel::Success, "Файл восстановления удалён"),
+                    Err(error) => self.set_status(
+                        StatusLevel::Error,
+                        format!("Не удалось удалить файл восстановления: {error}"),
+                    ),
+                }
+            }
+            None => {}
+        }
     }
 
     pub(crate) fn update_ui(&mut self, ui: &mut egui::Ui) {
@@ -1384,6 +1534,7 @@ impl DemagogApp {
             if confirm_destructive(
                 "Есть несохранённые изменения исходного текста или результата.\nВыйти без сохранения?",
             ) {
+                self.view.discard_unsaved_on_exit = true;
                 self.shutdown();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -1403,6 +1554,7 @@ impl DemagogApp {
 
         self.show_check_window(&ctx);
         self.show_batch_window(&ctx);
+        self.show_recovery_offer(&ctx);
     }
 }
 
@@ -1589,6 +1741,16 @@ pub fn locate_default_dic_folder() -> PathBuf {
 
 fn text_would_be_lost(text: &str) -> bool {
     !text.trim().is_empty()
+}
+
+fn recovery_age_label(saved_at_unix: u64) -> String {
+    let seconds = recovery_store::now_unix().saturating_sub(saved_at_unix);
+    match seconds {
+        0..=59 => "только что".to_string(),
+        60..=3_599 => format!("{} мин назад", seconds / 60),
+        3_600..=86_399 => format!("{} ч назад", seconds / 3_600),
+        _ => format!("{} дн назад", seconds / 86_400),
+    }
 }
 
 fn theme_icon(theme: ThemeMode) -> &'static str {
