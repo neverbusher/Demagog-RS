@@ -84,7 +84,7 @@ impl DictionaryProfile {
         let lower = name.to_lowercase();
         if self.stage == DictionaryStage::Rex {
             (0, self.number.unwrap_or(500), lower)
-        } else if self.number.is_none() && lower.contains("yo") {
+        } else if self.number.is_none() && has_yo_marker(&lower) {
             (1, 32, lower)
         } else if let Some(number) = self.number {
             (2, number, lower)
@@ -92,6 +92,17 @@ impl DictionaryProfile {
             (3, 999, lower)
         }
     }
+}
+
+/// "yo" as a name component (`yo.dic`, `custom_eyo_safe.dic`, `edge_Yo_...`),
+/// not inside a word like `yoga`, `youtube` or `toyota`.
+fn has_yo_marker(lower: &str) -> bool {
+    lower.match_indices("yo").any(|(index, _)| {
+        lower[index + 2..]
+            .chars()
+            .next()
+            .is_none_or(|next| !next.is_alphanumeric())
+    })
 }
 
 fn leading_number(name: &str) -> Option<u32> {
@@ -127,7 +138,7 @@ fn classify_stage(lower: &str, number: Option<u32>) -> DictionaryStage {
             96 => DictionaryStage::HardE,
             _ => DictionaryStage::Unknown,
         }
-    } else if lower.contains("yo") {
+    } else if has_yo_marker(lower) {
         DictionaryStage::YoBase
     } else {
         DictionaryStage::Unnumbered
@@ -417,6 +428,7 @@ pub fn describe_dictionary(name: &str, content: &str) -> (DictionaryTag, String,
 
 #[cfg(test)]
 mod tests {
+    use super::classify_stage;
     use crate::domain::{
         DictionaryProfile, DictionaryPurpose, DictionaryStage, DictionaryTag, ProcessorFlavor,
         classify_dictionary, describe_dictionary,
@@ -1351,5 +1363,23 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn yo_marker_requires_a_component_boundary() {
+        assert_eq!(classify_stage("yoga.dic", None), DictionaryStage::Unnumbered);
+        assert_eq!(
+            classify_stage("youtube.dic", None),
+            DictionaryStage::Unnumbered
+        );
+        assert_eq!(
+            classify_stage("toyota.dic", None),
+            DictionaryStage::Unnumbered
+        );
+        assert_eq!(
+            classify_stage("custom_eyo_safe.dic", None),
+            DictionaryStage::YoBase
+        );
+        assert_eq!(classify_stage("yo.dic", None), DictionaryStage::YoBase);
     }
 }
