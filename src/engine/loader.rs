@@ -28,19 +28,36 @@ pub fn sorted_dictionary_paths(dir: &Path) -> AppResult<Vec<PathBuf>> {
         ))
     })?;
 
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.is_file()
-                && matches!(
-                    p.extension()
-                        .and_then(|s| s.to_str())
-                        .map(|s| s.to_ascii_lowercase())
-                        .as_deref(),
-                    Some("rex" | "dic")
-                )
-        })
-        .collect();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut entry_errors: Vec<String> = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => {
+                let path = entry.path();
+                if path.is_file()
+                    && matches!(
+                        path.extension()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_ascii_lowercase())
+                            .as_deref(),
+                        Some("rex" | "dic")
+                    )
+                {
+                    paths.push(path);
+                }
+            }
+            // A file removed while we iterate is simply gone.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => entry_errors.push(error.to_string()),
+        }
+    }
+    if !entry_errors.is_empty() {
+        return Err(AppError::io(format!(
+            "Не удалось прочитать часть файлов словарей в {}: {}",
+            dir.display(),
+            entry_errors.join("; ")
+        )));
+    }
 
     paths.sort_by_cached_key(|path| {
         let name = path
