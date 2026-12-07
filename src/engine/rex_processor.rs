@@ -400,7 +400,7 @@ impl TextProcessor for RexProcessor {
 }
 
 fn compile_rex_rules(pending: Vec<PendingRexRule>) -> (Vec<CompiledRexRule>, Vec<String>) {
-    let results: Vec<Result<CompiledRexRule, String>> = pending
+    let results: Vec<Result<(CompiledRexRule, Vec<String>), String>> = pending
         .into_par_iter()
         .map(|rule| {
             let compiled = RegexBuilder::new(&rule.pattern)
@@ -409,14 +409,23 @@ fn compile_rex_rules(pending: Vec<PendingRexRule>) -> (Vec<CompiledRexRule>, Vec
                 .build();
             match compiled {
                 Ok(regex) => {
+                    let (replacement, reference_warnings) =
+                        preserve_unknown_references(&regex, &rule.replacement);
                     let (needs_digit, required_sub) = analyze_pattern_prefilter(&rule.pattern);
-                    Ok(CompiledRexRule {
-                        regex,
-                        replacement: rule.replacement,
-                        raw_rule: rule.raw_rule,
-                        needs_digit,
-                        required_sub,
-                    })
+                    let warnings = reference_warnings
+                        .into_iter()
+                        .map(|warning| format!("{}: {warning}", rule.warning_line))
+                        .collect();
+                    Ok((
+                        CompiledRexRule {
+                            regex,
+                            replacement,
+                            raw_rule: rule.raw_rule,
+                            needs_digit,
+                            required_sub,
+                        },
+                        warnings,
+                    ))
                 }
                 Err(err) => Err(format!("{} → {err}", rule.warning_line)),
             }
@@ -427,11 +436,97 @@ fn compile_rex_rules(pending: Vec<PendingRexRule>) -> (Vec<CompiledRexRule>, Vec
     let mut warnings = Vec::new();
     for result in results {
         match result {
-            Ok(rule) => rules.push(rule),
+            Ok((rule, rule_warnings)) => {
+                rules.push(rule);
+                for warning in rule_warnings {
+                    push_warning(&mut warnings, warning);
+                }
+            }
             Err(warning) => push_warning(&mut warnings, warning),
         }
     }
     (rules, warnings)
+}
+
+/// Rewrites replacement references that do not exist in `regex` as literal
+/// text and returns a warning for each. The regex crate expands unknown
+/// `$name` / `${n}` references to an empty string, which silently deletes RHS
+/// text.
+fn preserve_unknown_references(regex: &Regex, replacement: &str) -> (String, Vec<String>) {
+    let chars: Vec<char> = replacement.chars().collect();
+    let mut out = String::with_capacity(replacement.len());
+    let mut warnings = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '$' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        if chars.get(i + 1) == Some(&'$') {
+            out.push_str("$$");
+            i += 2;
+            continue;
+        }
+        if chars.get(i + 1) == Some(&'{') {
+            let Some(close_rel) = chars[i + 2..].iter().position(|ch| *ch == '}') else {
+                out.push('$');
+                i += 1;
+                continue;
+            };
+            let close = i + 2 + close_rel;
+            let name: String = chars[i + 2..close].iter().collect();
+            if reference_exists(regex, &name) {
+                out.push_str("${");
+                out.push_str(&name);
+                out.push('}');
+            } else {
+                warnings.push(format!(
+                    "${{{name}}} не ссылается на группу → оставлено текстом"
+                ));
+                out.push_str("$${");
+                out.push_str(&name);
+                out.push('}');
+            }
+            i = close + 1;
+            continue;
+        }
+        let start = i + 1;
+        let mut end = start;
+        while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+            end += 1;
+        }
+        if end == start {
+            out.push('$');
+            i += 1;
+            continue;
+        }
+        let name: String = chars[start..end].iter().collect();
+        if reference_exists(regex, &name) {
+            out.push('$');
+            out.push_str(&name);
+        } else {
+            warnings.push(format!(
+                "${name} не ссылается на группу → оставлено текстом"
+            ));
+            out.push_str("$$");
+            out.push_str(&name);
+        }
+        i = end;
+    }
+    (out, warnings)
+}
+
+fn reference_exists(regex: &Regex, name: &str) -> bool {
+    if name.chars().all(|ch| ch.is_ascii_digit()) {
+        return name
+            .parse::<usize>()
+            .is_ok_and(|index| index < regex.captures_len());
+    }
+    regex
+        .capture_names()
+        .flatten()
+        .any(|capture| capture == name)
 }
 
 /// Extracts fast pre-filter conditions for a regex pattern:
@@ -744,5 +839,42 @@ mod tests {
                 .any(|warning| warning.contains("удаляет все пробелы"))
         );
         assert_eq!(processor.process("a  b", false).text, "ab");
+    }
+
+    #[test]
+    fn hex_escapes_are_decoded_in_rex_replacement() {
+        let processor = RexProcessor::compile("t.rex".to_string(), "a=\\x24\n", "UTF-8");
+        assert_eq!(processor.process("a", false).text, "$");
+
+        let processor = RexProcessor::compile("t.rex".to_string(), "a=\\u0410\n", "UTF-8");
+        assert_eq!(processor.process("a", false).text, "А");
+    }
+
+    #[test]
+    fn unknown_capture_references_are_kept_as_text_with_a_warning() {
+        let processor = RexProcessor::compile("t.rex".to_string(), "a=$USD\n", "UTF-8");
+        assert!(
+            processor
+                .compile_warnings()
+                .iter()
+                .any(|warning| warning.contains("$USD"))
+        );
+        assert_eq!(processor.process("a", false).text, "$USD");
+
+        let processor = RexProcessor::compile("t.rex".to_string(), "a(b)=$12\n", "UTF-8");
+        assert!(
+            processor
+                .compile_warnings()
+                .iter()
+                .any(|warning| warning.contains("${12}"))
+        );
+        assert_eq!(processor.process("ab", false).text, "${12}");
+    }
+
+    #[test]
+    fn known_capture_references_still_expand() {
+        let processor = RexProcessor::compile("t.rex".to_string(), "a(b)=$1\n", "UTF-8");
+        assert!(processor.compile_warnings().is_empty());
+        assert_eq!(processor.process("ab", false).text, "b");
     }
 }
