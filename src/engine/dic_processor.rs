@@ -164,15 +164,17 @@ impl DicProcessor {
                     }
                 } else {
                     let words: Vec<String> = extract_alpha_words(lhs);
-                    let first_char_alpha = lhs.chars().next().is_some_and(|c| c.is_alphabetic());
-                    let last_char_alpha = lhs.chars().last().is_some_and(|c| c.is_alphabetic());
+                    let first_char_word =
+                        lhs.chars().next().is_some_and(is_word_boundary_char);
+                    let last_char_word =
+                        lhs.chars().last().is_some_and(is_word_boundary_char);
                     let rule = ExactPhraseRule {
                         lhs: lhs.to_string(),
                         lhs_lower: lhs.to_lowercase(),
                         rhs,
                         case_sensitive,
-                        word_boundaries_start: first_char_alpha,
-                        word_boundaries_end: last_char_alpha,
+                        word_boundaries_start: first_char_word,
+                        word_boundaries_end: last_char_word,
                         required_words: words.clone(),
                     };
                     if let Some(first_word) = words.first() {
@@ -791,6 +793,13 @@ fn is_single_word_token(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphabetic() || c == '+')
 }
 
+/// A char that makes an adjacent match part of a larger token. Digits count so
+/// numeric rules like `2=два` do not rewrite `2024` or `02.02`.
+#[inline]
+fn is_word_boundary_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '+' || c == '\''
+}
+
 fn extract_alpha_words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_alphabetic() && c != '+')
         .filter_map(|word| {
@@ -893,7 +902,7 @@ fn apply_exact_phrase(text: &str, rule: &ExactPhraseRule) -> Option<String> {
             !text[..start]
                 .chars()
                 .last()
-                .is_some_and(|c| c.is_alphabetic() || c == '+')
+                .is_some_and(is_word_boundary_char)
         } else {
             true
         };
@@ -901,7 +910,7 @@ fn apply_exact_phrase(text: &str, rule: &ExactPhraseRule) -> Option<String> {
             !text[end..]
                 .chars()
                 .next()
-                .is_some_and(|c| c.is_alphabetic() || c == '+')
+                .is_some_and(is_word_boundary_char)
         } else {
             true
         };
@@ -1276,5 +1285,14 @@ mod tests {
 
         let unstressed = DicProcessor::compile("t.dic".to_string(), "ар*=Ар\n", "UTF-8");
         assert_eq!(unstressed.process("ар+елл", false).text, "ар+елл");
+    }
+
+    #[test]
+    fn numeric_lhs_only_matches_whole_number_tokens() {
+        let processor = DicProcessor::compile("t.dic".to_string(), "2=два\n", "UTF-8");
+        assert_eq!(
+            processor.process("2024 и 2, а также 02.02", false).text,
+            "2024 и два, а также 02.02"
+        );
     }
 }
