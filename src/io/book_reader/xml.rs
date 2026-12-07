@@ -338,11 +338,23 @@ pub(super) fn resolve_html_entity(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn decode_xml_with_declared_encoding(bytes: &[u8]) -> String {
+    // A BOM identifies the real encoding; an XML declaration that disagrees
+    // with it is wrong (common after re-saving a converted FB2).
+    if has_encoding_bom(bytes) {
+        return decode_text_bytes(bytes).0;
+    }
     if let Some(encoding) = declared_xml_encoding(bytes) {
         let (cow, _, _) = encoding.decode(bytes);
         return crate::io::encoding::normalize_line_endings(cow.into_owned());
     }
     decode_text_bytes(bytes).0
+}
+
+fn has_encoding_bom(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+        || bytes.starts_with(&[0xFF, 0xFE])
+        || bytes.starts_with(&[0xFE, 0xFF])
+        || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
 }
 
 /// Reads the encoding only from the XML declaration, so comments or text
@@ -397,6 +409,19 @@ mod tests {
         let xml =
             "<?xml version=\"1.0\" encoding=\"utf-8\"?><!-- cp1251 --><body><p>Привет</p></body>";
         let decoded = decode_xml_with_declared_encoding(xml.as_bytes());
+        assert!(decoded.contains("Привет"), "{decoded}");
+    }
+
+    #[test]
+    fn bom_wins_over_a_wrong_encoding_declaration() {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(
+            "<?xml version=\"1.0\" encoding=\"windows-1251\"?><body><p>Привет</p></body>"
+                .as_bytes(),
+        );
+
+        let decoded = decode_xml_with_declared_encoding(&bytes);
+
         assert!(decoded.contains("Привет"), "{decoded}");
     }
 
