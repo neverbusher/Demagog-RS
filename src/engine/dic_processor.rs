@@ -730,6 +730,18 @@ fn escape_replacement_dollars(rhs: &str) -> String {
     rhs.replace('$', "$$")
 }
 
+/// `*` in an RHS token is the mask placeholder paired with an LHS mask, not a
+/// literal asterisk: the captured stem/suffix is appended separately. Strip it
+/// only when the aligned LHS token uses a mask, so a censoring rule like
+/// `секс=сек*` keeps its literal star.
+fn rhs_mask_text(token: &str, lhs_has_mask: bool) -> String {
+    if lhs_has_mask {
+        token.replace('*', "")
+    } else {
+        token.to_string()
+    }
+}
+
 /// Разбор правила на LHS/RHS по первому встретившемуся разделителю
 /// (`\x06`, `::`, `=`). Единый источник правды для компилятора и аудита.
 pub(crate) fn split_dic_rule(line: &str) -> Option<(&str, &str)> {
@@ -970,7 +982,7 @@ fn compile_dic_wildcard_rule(
             if standalone_keeps_word {
                 replacement.push_str(&format!("${{{group_idx}}}"));
             } else if let Some(&rt) = rhs_tokens.get(rhs_idx) {
-                replacement.push_str(&escape_replacement_dollars(rt));
+                replacement.push_str(&escape_replacement_dollars(&rhs_mask_text(rt, true)));
                 rhs_idx += 1;
             } else {
                 replacement.push_str(&format!("${{{group_idx}}}"));
@@ -995,7 +1007,10 @@ fn compile_dic_wildcard_rule(
         }
 
         pattern.push_str(&regex::escape(core));
-        replacement.push_str(&escape_replacement_dollars(rt));
+        replacement.push_str(&escape_replacement_dollars(&rhs_mask_text(
+            rt,
+            lt.contains('*'),
+        )));
 
         if ends_star {
             pattern.push_str(r"([\w+\-]*)");
@@ -1200,5 +1215,21 @@ mod tests {
             chunked.process(text, false).text,
             sequential.process(text, false).text
         );
+    }
+
+    #[test]
+    fn wildcard_rhs_mask_is_replaced_by_the_captured_suffix() {
+        let processor = DicProcessor::compile("t.dic".to_string(), "темно-*=тёмно-*\n", "UTF-8");
+        assert_eq!(processor.process("темно-синий", false).text, "тёмно-синий");
+        assert_eq!(
+            processor.process("темно-зелёный", false).text,
+            "тёмно-зелёный"
+        );
+    }
+
+    #[test]
+    fn literal_asterisk_in_rhs_without_lhs_mask_is_kept() {
+        let processor = DicProcessor::compile("t.dic".to_string(), "секс=сек*\n", "UTF-8");
+        assert_eq!(processor.process("секс", false).text, "сек*");
     }
 }
