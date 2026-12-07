@@ -844,6 +844,18 @@ fn preserve_initial_capital(original: &str, rhs: &str) -> String {
     format!("{upper}{rest}")
 }
 
+/// Lowercasing can change a char's UTF-8 byte length (`İ`, `ẞ`). The fast path
+/// slices the original text with offsets found in the lowercased copy, which is
+/// only sound when every char keeps its byte length.
+fn lowercase_preserves_byte_lengths(text: &str) -> bool {
+    text.chars().all(|ch| {
+        ch.to_lowercase()
+            .map(|lower| lower.len_utf8())
+            .sum::<usize>()
+            == ch.len_utf8()
+    })
+}
+
 fn apply_exact_phrase(text: &str, rule: &ExactPhraseRule) -> Option<String> {
     let haystack = if rule.case_sensitive {
         text.to_string()
@@ -856,7 +868,7 @@ fn apply_exact_phrase(text: &str, rule: &ExactPhraseRule) -> Option<String> {
         &rule.lhs_lower
     };
 
-    if needle.is_empty() || (haystack.len() != text.len() && !rule.case_sensitive) {
+    if needle.is_empty() || (!rule.case_sensitive && !lowercase_preserves_byte_lengths(text)) {
         return apply_exact_phrase_regex(text, rule);
     }
 
@@ -1231,5 +1243,11 @@ mod tests {
     fn literal_asterisk_in_rhs_without_lhs_mask_is_kept() {
         let processor = DicProcessor::compile("t.dic".to_string(), "секс=сек*\n", "UTF-8");
         assert_eq!(processor.process("секс", false).text, "сек*");
+    }
+
+    #[test]
+    fn case_insensitive_phrase_handles_case_changing_byte_lengths() {
+        let processor = DicProcessor::compile("t.dic".to_string(), "ß ы=X\n", "UTF-8");
+        assert_eq!(processor.process("İ ẞ ы", false).text, "İ X");
     }
 }
