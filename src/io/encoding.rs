@@ -11,6 +11,10 @@ pub fn decode_text_bytes(bytes: &[u8]) -> (String, &'static str) {
                 (cow.into_owned(), "CP1251")
             }
         }
+    } else if let Some(stripped) = bytes.strip_prefix(&[0xFF, 0xFE, 0x00, 0x00]) {
+        (decode_utf32(stripped, u32::from_le_bytes), "UTF-32LE")
+    } else if let Some(stripped) = bytes.strip_prefix(&[0x00, 0x00, 0xFE, 0xFF]) {
+        (decode_utf32(stripped, u32::from_be_bytes), "UTF-32BE")
     } else if let Some(stripped) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let (cow, _, _) = UTF_16LE.decode(stripped);
         (cow.into_owned(), "UTF-16LE")
@@ -31,6 +35,18 @@ pub fn decode_text_bytes(bytes: &[u8]) -> (String, &'static str) {
     };
 
     (normalize_line_endings(raw), enc_name)
+}
+
+/// Decodes UTF-32 code units, replacing surrogates and out-of-range values.
+/// A trailing incomplete code unit is ignored.
+fn decode_utf32(bytes: &[u8], from_bytes: fn([u8; 4]) -> u32) -> String {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| from_bytes(*chunk))
+        .map(|code| char::from_u32(code).unwrap_or('\u{FFFD}'))
+        .collect()
 }
 
 fn looks_like_utf16be_no_bom(bytes: &[u8]) -> bool {
@@ -70,6 +86,7 @@ pub fn looks_like_text_bytes(bytes: &[u8]) -> bool {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF])
         || bytes.starts_with(&[0xFF, 0xFE])
         || bytes.starts_with(&[0xFE, 0xFF])
+        || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
         || looks_like_utf16le_no_bom(bytes)
         || looks_like_utf16be_no_bom(bytes)
     {
@@ -170,5 +187,24 @@ mod tests {
         assert!(!looks_like_text_bytes(b"\x89PNG\r\n\x1a\n"));
         assert!(!looks_like_text_bytes(b"MZ\x90\x00"));
         assert!(!looks_like_text_bytes(&[0x00, 0x01, 0x02, 0x03]));
+    }
+
+    #[test]
+    fn decodes_utf32_with_bom_instead_of_treating_it_as_utf16() {
+        let text = "Привет";
+        let mut le = vec![0xFF, 0xFE, 0x00, 0x00];
+        let mut be = vec![0x00, 0x00, 0xFE, 0xFF];
+        for ch in text.chars() {
+            le.extend((ch as u32).to_le_bytes());
+            be.extend((ch as u32).to_be_bytes());
+        }
+
+        let (decoded, encoding) = decode_text_bytes(&le);
+        assert_eq!(decoded, text);
+        assert_eq!(encoding, "UTF-32LE");
+
+        let (decoded, encoding) = decode_text_bytes(&be);
+        assert_eq!(decoded, text);
+        assert_eq!(encoding, "UTF-32BE");
     }
 }
