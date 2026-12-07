@@ -139,6 +139,9 @@ pub fn check_diagnostic_text(diagnostic: &CheckDiagnostic) -> String {
             ManifestDrift::MissingOnDisk { name } => {
                 format!("Словарь {name} из манифеста отсутствует на диске")
             }
+            ManifestDrift::Unreadable { message } => {
+                format!("Проверка манифеста не выполнена: {message}")
+            }
         },
         CheckDiagnostic::LoadFailed(error) => format!("Словарь не загружен: {error}"),
         CheckDiagnostic::CompileWarning {

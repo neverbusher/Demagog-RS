@@ -42,6 +42,7 @@ pub enum ManifestDrift {
     MissingFromManifest { name: String },
     Changed { name: String },
     MissingOnDisk { name: String },
+    Unreadable { message: String },
 }
 
 impl ManifestDrift {
@@ -50,11 +51,13 @@ impl ManifestDrift {
             Self::MissingFromManifest { name }
             | Self::Changed { name }
             | Self::MissingOnDisk { name } => name,
+            Self::Unreadable { message } => message,
         };
         let rank = match self {
             Self::MissingFromManifest { .. } => 0,
             Self::MissingOnDisk { .. } => 1,
             Self::Changed { .. } => 2,
+            Self::Unreadable { .. } => 3,
         };
         (name, rank)
     }
@@ -415,8 +418,14 @@ pub fn write_manifest(dir: &Path, manifest: &Path) -> AppResult<usize> {
 /// Returns no warnings when the manifest is absent (e.g. a fresh checkout
 /// without dictionaries).
 pub fn manifest_drift(dir: &Path, manifest: &Path) -> Vec<ManifestDrift> {
-    let Ok(body) = std::fs::read_to_string(manifest) else {
-        return Vec::new();
+    let body = match std::fs::read_to_string(manifest) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            return vec![ManifestDrift::Unreadable {
+                message: format!("{}: {error}", manifest.display()),
+            }];
+        }
     };
     let expected: std::collections::HashMap<String, String> = body
         .lines()
@@ -425,8 +434,13 @@ pub fn manifest_drift(dir: &Path, manifest: &Path) -> Vec<ManifestDrift> {
             Some((name.trim().to_string(), hash.trim().to_string()))
         })
         .collect();
-    let Ok(actual) = dictionary_hashes(dir) else {
-        return Vec::new();
+    let actual = match dictionary_hashes(dir) {
+        Ok(actual) => actual,
+        Err(error) => {
+            return vec![ManifestDrift::Unreadable {
+                message: error.to_string(),
+            }];
+        }
     };
     let actual: std::collections::HashMap<String, String> = actual.into_iter().collect();
     let mut warnings = Vec::new();
@@ -749,6 +763,21 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_manifest_is_reported_instead_of_hidden() {
+        let root = temp_dir("manifest-unreadable");
+        let manifest = root.join("manifest.sha256");
+        std::fs::create_dir_all(&manifest).unwrap();
+
+        let drift = manifest_drift(&root, &manifest);
+
+        assert!(
+            matches!(drift.as_slice(), [ManifestDrift::Unreadable { .. }]),
+            "{drift:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
