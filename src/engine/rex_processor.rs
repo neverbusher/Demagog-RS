@@ -50,6 +50,7 @@ impl RexProcessor {
         let mut current_keywords: Option<Vec<String>> = None;
         let mut current_rules = Vec::new();
         let mut collapse_spaces_at_end = false;
+        let mut early_warnings: Vec<String> = Vec::new();
         let cleanup_yo_tags = content.contains("<:yo:>") || content.contains("<:ye:>");
 
         for raw_line in content.lines() {
@@ -88,6 +89,12 @@ impl RexProcessor {
                 collapse_spaces_at_end = true;
                 continue;
             }
+            if lhs.trim() == "[ ]+" && rhs.is_empty() {
+                early_warnings.push(
+                    "[ ]+= без пробела в RHS удаляет все пробелы; для схлопывания оставьте пробел после `=`"
+                        .to_string(),
+                );
+            }
 
             let (pattern, case_sensitive) = normalize_rex_pattern(lhs);
             if pattern.is_empty() {
@@ -115,6 +122,9 @@ impl RexProcessor {
         }
 
         let (mut unindexed_rules, mut compile_warnings) = compile_rex_rules(unindexed_pending);
+        for warning in early_warnings {
+            push_warning(&mut compile_warnings, warning);
+        }
         let compiled_blocks: Vec<(IndexedRexBlock, Vec<String>)> = blocks_pending
             .into_par_iter()
             .map(|(keywords, pending)| {
@@ -721,5 +731,18 @@ mod tests {
         let processor = RexProcessor::compile("t.rex".to_string(), content, "UTF-8");
         assert_eq!(processor.kind(), DictionaryKind::RegexIndexed);
         assert_eq!(processor.process("bar", false).text, "X");
+    }
+
+    #[test]
+    fn trimmed_space_collapse_rule_warns_about_deleting_spaces() {
+        let processor = RexProcessor::compile("t.rex".to_string(), "[ ]+=\n", "UTF-8");
+
+        assert!(
+            processor
+                .compile_warnings()
+                .iter()
+                .any(|warning| warning.contains("удаляет все пробелы"))
+        );
+        assert_eq!(processor.process("a  b", false).text, "ab");
     }
 }
