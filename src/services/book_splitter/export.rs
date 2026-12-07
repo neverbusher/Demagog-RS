@@ -102,14 +102,36 @@ fn export_parts_into_with_cancel(
 }
 
 fn write_part(target: &Path, text: &str, overwrite: bool) -> std::io::Result<()> {
-    if overwrite {
-        return std::fs::write(target, text);
+    if !overwrite {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?;
+        if let Err(error) = file.write_all(text.as_bytes()) {
+            drop(file);
+            let _ = std::fs::remove_file(target);
+            return Err(error);
+        }
+        return Ok(());
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(target)?;
-    file.write_all(text.as_bytes())
+
+    // Write the whole part next to the target first, then replace it, so a
+    // failed or interrupted write cannot destroy the previous export.
+    let tmp = temp_target(target);
+    std::fs::write(&tmp, text)?;
+    if let Err(error) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn temp_target(target: &Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "part".to_string());
+    target.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
 }
 
 /// Запись частей в явно заданную папку `dir`.
@@ -188,5 +210,26 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "старый текст");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn overwrite_write_replaces_content_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "demagog-overwrite-write-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("part.txt");
+        std::fs::write(&path, "старый текст").unwrap();
+
+        write_part(&path, "новый текст", true).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "новый текст");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
