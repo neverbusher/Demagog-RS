@@ -42,6 +42,7 @@ impl StressFormat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ChunkConfig {
     pub max_chars: usize,
     pub preserve_paragraphs: bool,
@@ -328,6 +329,7 @@ pub enum PipelineProgress {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub ui_font_size: f32,
     pub editor_font_size: f32,
@@ -783,5 +785,17 @@ mod tests {
         assert_eq!(tag, DictionaryTag::HardPronunciation);
         assert!(!plus);
         assert!(description.contains("э"));
+    }
+
+    #[test]
+    fn partial_settings_json_keeps_defaults_for_missing_fields() {
+        let json = br#"{"chunk_config":{"max_chars":600}}"#;
+
+        let settings = AppSettings::from_json(json).expect("partial settings must load");
+
+        assert_eq!(settings.chunk_config.max_chars, 600);
+        assert!(!settings.chunk_config.preserve_paragraphs);
+        assert_eq!(settings.ui_font_size, AppSettings::default().ui_font_size);
+        assert_eq!(settings.dic_folder, AppSettings::default().dic_folder);
     }
 }
