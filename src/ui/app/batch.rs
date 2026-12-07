@@ -129,13 +129,20 @@ pub(super) fn restore_queue(entries: &[BatchQueueEntry]) -> (Vec<BatchItem>, usi
     (items, dropped)
 }
 
-pub(super) fn collect_books_recursive(dir: &Path, exclude: Option<&Path>) -> Vec<PathBuf> {
+pub(super) fn collect_books_recursive_with_cancel(
+    dir: &Path,
+    exclude: Option<&Path>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Vec<PathBuf> {
     let exclude = exclude.filter(|ex| *ex != dir && ex.starts_with(dir));
     let exclude_canonical = exclude.and_then(|ex| std::fs::canonicalize(ex).ok());
     let mut books = Vec::new();
     let mut visited = HashSet::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
+        if crate::ports::is_cancelled(cancel) {
+            break;
+        }
         // Junctions and symlinks are followed by `is_dir`, so a self-link would
         // queue the same subtree at every nesting level. Canonical paths make
         // each real directory visited exactly once.
@@ -156,6 +163,9 @@ pub(super) fn collect_books_recursive(dir: &Path, exclude: Option<&Path>) -> Vec
             continue;
         };
         for entry in entries.flatten() {
+            if crate::ports::is_cancelled(cancel) {
+                break;
+            }
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
@@ -226,10 +236,11 @@ impl DemagogApp {
                         .clicked()
                         && let Some(dir) = rfd::FileDialog::new().pick_folder()
                     {
-                        let books =
-                            collect_books_recursive(&dir, self.batch.output_dir.as_deref());
-                        self.batch.add_folder_files(books, &dir);
-                        self.persist_batch();
+                        self.start_folder_scan(
+                            dir,
+                            FolderScanTarget::Batch,
+                            ui.ctx().clone(),
+                        );
                     }
                     if ui
                         .add_enabled(
@@ -493,7 +504,7 @@ mod tests {
         let book = selected.join("Цикл").join("book.txt");
         std::fs::write(&book, "Текст.").unwrap();
 
-        let books = collect_books_recursive(&selected, Some(&root.join("input")));
+        let books = collect_books_recursive_with_cancel(&selected, Some(&root.join("input")), None);
 
         assert_eq!(books, vec![book]);
         let _ = std::fs::remove_dir_all(&root);
@@ -513,7 +524,7 @@ mod tests {
         let book = root.join("book.txt");
         std::fs::write(&book, "Текст.").unwrap();
 
-        let books = collect_books_recursive(&root, Some(&root));
+        let books = collect_books_recursive_with_cancel(&root, Some(&root), None);
 
         assert_eq!(books, vec![book]);
         let _ = std::fs::remove_dir_all(&root);
@@ -537,8 +548,7 @@ mod tests {
         std::fs::write(&book, "Текст.").unwrap();
         std::fs::write(output.join("generated.txt"), "Часть.").unwrap();
 
-        let books =
-            collect_books_recursive(&input, Some(&input.join("out")));
+        let books = collect_books_recursive_with_cancel(&input, Some(&input.join("out")), None);
 
         assert_eq!(books, vec![book]);
         let _ = std::fs::remove_dir_all(&root);
@@ -583,7 +593,7 @@ mod tests {
             .unwrap();
         assert!(status.success(), "could not create a junction");
 
-        let books = collect_books_recursive(&dir, None);
+        let books = collect_books_recursive_with_cancel(&dir, None, None);
 
         let _ = std::process::Command::new("cmd")
             .args(["/c", "rmdir"])
@@ -591,5 +601,25 @@ mod tests {
             .status();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(books, vec![book]);
+    }
+
+    #[test]
+    fn folder_scan_honors_the_cancel_flag() {
+        let dir = std::env::temp_dir().join(format!(
+            "demagog-scan-cancel-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("book.txt"), "Текст.").unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+
+        let books = collect_books_recursive_with_cancel(&dir, None, Some(&cancel));
+
+        assert!(books.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

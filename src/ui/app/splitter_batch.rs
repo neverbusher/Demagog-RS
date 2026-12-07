@@ -44,11 +44,7 @@ impl DemagogApp {
                 .clicked()
                 && let Some(dir) = rfd::FileDialog::new().pick_folder()
             {
-                let books = super::batch::collect_books_recursive(
-                    &dir,
-                    self.settings.split.output_dir.as_deref(),
-                );
-                self.splitter.add_folder_files(books, &dir);
+                self.start_folder_scan(dir, FolderScanTarget::Splitter, ui.ctx().clone());
             }
             if ui
                 .add_enabled(

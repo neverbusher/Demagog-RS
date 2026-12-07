@@ -1638,10 +1638,10 @@ fn batch_scan_excludes_output_subtree() {
     std::fs::write(processed.join("out.txt"), "результат").unwrap();
     std::fs::write(deep.join("deep.txt"), "результат").unwrap();
 
-    let scanned = batch::collect_books_recursive(&dir, Some(&processed));
+    let scanned = batch::collect_books_recursive_with_cancel(&dir, Some(&processed), None);
     assert_eq!(scanned, vec![dir.join("book.txt")]);
 
-    let all = batch::collect_books_recursive(&dir, None);
+    let all = batch::collect_books_recursive_with_cancel(&dir, None, None);
     assert_eq!(all.len(), 3);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -2551,7 +2551,7 @@ fn knigorez_batch_folder_input_preserves_base_dir_and_excludes_output() {
     std::fs::write(input.join("Автор").join("Цикл").join("book.txt"), "Текст.").unwrap();
     std::fs::write(input.join("second.md"), "Другой текст.").unwrap();
     std::fs::write(out.join("generated.txt"), "Результат.").unwrap();
-    let books = batch::collect_books_recursive(&input, Some(&out));
+    let books = batch::collect_books_recursive_with_cancel(&input, Some(&out), None);
     let mut app = ui_test_app("", "", Vec::new());
 
     app.splitter.add_folder_files(books.clone(), &input);
@@ -3175,4 +3175,45 @@ fn reset_app_clears_the_persisted_batch_queue() {
     app.reset_app();
 
     assert!(app.settings.batch.queue.is_empty());
+}
+
+#[test]
+fn folder_scan_message_fills_the_splitter_queue() {
+    let mut app = ui_test_app("", "", Vec::new());
+    let (tx, rx) = mpsc::channel();
+    tx.send(WorkerMessage::FolderScanned {
+        books: vec![PathBuf::from("book.txt")],
+        base_dir: PathBuf::from("."),
+        target: FolderScanTarget::Splitter,
+        cancelled: false,
+    })
+    .unwrap();
+    app.worker.rx = Some(rx);
+    app.worker.is_busy = true;
+
+    app.poll_worker();
+
+    assert_eq!(app.splitter.batch_queue.files.len(), 1);
+    assert!(!app.worker.is_busy);
+}
+
+#[test]
+fn cancelled_folder_scan_adds_nothing() {
+    let mut app = ui_test_app("", "", Vec::new());
+    let (tx, rx) = mpsc::channel();
+    tx.send(WorkerMessage::FolderScanned {
+        books: vec![PathBuf::from("book.txt")],
+        base_dir: PathBuf::from("."),
+        target: FolderScanTarget::Splitter,
+        cancelled: true,
+    })
+    .unwrap();
+    app.worker.rx = Some(rx);
+    app.worker.is_busy = true;
+
+    app.poll_worker();
+
+    assert!(app.splitter.batch_queue.files.is_empty());
+    assert!(!app.worker.is_busy);
+    assert_eq!(app.view.status_line, "Сканирование папки отменено");
 }

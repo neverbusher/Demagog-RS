@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -32,6 +33,18 @@ pub(super) enum WorkerMessage {
     SplitPreview(Result<Vec<BookPart>, AppError>),
     SplitExport(Result<SingleSplitExport, AppError>),
     BatchSetupError(String),
+    FolderScanned {
+        books: Vec<PathBuf>,
+        base_dir: PathBuf,
+        target: FolderScanTarget,
+        cancelled: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FolderScanTarget {
+    Batch,
+    Splitter,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -131,6 +144,43 @@ impl DemagogApp {
         }
     }
 
+    pub(super) fn start_folder_scan(
+        &mut self,
+        dir: PathBuf,
+        target: FolderScanTarget,
+        ctx: egui::Context,
+    ) {
+        if self.worker.is_busy {
+            return;
+        }
+        let exclude = match target {
+            FolderScanTarget::Batch => self.batch.output_dir.clone(),
+            FolderScanTarget::Splitter => self.settings.split.output_dir.clone(),
+        };
+        self.worker.is_busy = true;
+        self.worker.progress_ratio = 0.0;
+        self.set_status(StatusLevel::Info, "Сканирование папки...");
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.worker.cancel_flag = Some(Arc::clone(&cancel));
+        let (tx, rx) = mpsc::channel();
+        self.worker.rx = Some(rx);
+        std::thread::spawn(move || {
+            let books = super::batch::collect_books_recursive_with_cancel(
+                &dir,
+                exclude.as_deref(),
+                Some(cancel.as_ref()),
+            );
+            let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
+            let _ = tx.send(WorkerMessage::FolderScanned {
+                books,
+                base_dir: dir,
+                target,
+                cancelled,
+            });
+            ctx.request_repaint();
+        });
+    }
+
     fn handle_worker_message(
         &mut self,
         msg: WorkerMessage,
@@ -155,6 +205,45 @@ impl DemagogApp {
             WorkerMessage::SplitExport(result) => self.handle_split_export(result, pending_status),
             WorkerMessage::BatchSetupError(error) => {
                 self.handle_batch_setup_error(error, pending_status)
+            }
+            WorkerMessage::FolderScanned {
+                books,
+                base_dir,
+                target,
+                cancelled,
+            } => {
+                self.worker.is_busy = false;
+                self.worker.cancel_flag = None;
+                self.worker.progress_ratio = 0.0;
+                if cancelled {
+                    *pending_status = Some((
+                        StatusLevel::Warning,
+                        "Сканирование папки отменено".to_string(),
+                    ));
+                    return true;
+                }
+                let before = match target {
+                    FolderScanTarget::Batch => self.batch.items.len(),
+                    FolderScanTarget::Splitter => self.splitter.batch_queue.files.len(),
+                };
+                match target {
+                    FolderScanTarget::Batch => {
+                        self.batch.add_folder_files(books, &base_dir);
+                        self.persist_batch();
+                    }
+                    FolderScanTarget::Splitter => {
+                        self.splitter.add_folder_files(books, &base_dir);
+                    }
+                }
+                let after = match target {
+                    FolderScanTarget::Batch => self.batch.items.len(),
+                    FolderScanTarget::Splitter => self.splitter.batch_queue.files.len(),
+                };
+                *pending_status = Some((
+                    StatusLevel::Success,
+                    format!("Добавлено книг: {}", after.saturating_sub(before)),
+                ));
+                true
             }
         }
     }
