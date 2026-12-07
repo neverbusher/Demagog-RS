@@ -3160,3 +3160,19 @@ fn worker_disconnect_requeues_running_batch_items() {
         batch::BatchItemStatus::Queued
     ));
 }
+
+#[test]
+fn reset_app_clears_the_persisted_batch_queue() {
+    let mut app = ui_test_app("", "", Vec::new());
+    app.batch.items = vec![batch::BatchItem {
+        path: PathBuf::from("book.txt"),
+        base_dir: PathBuf::from("."),
+        status: batch::BatchItemStatus::Queued,
+    }];
+    app.sync_batch_settings();
+    assert_eq!(app.settings.batch.queue.len(), 1);
+
+    app.reset_app();
+
+    assert!(app.settings.batch.queue.is_empty());
+}

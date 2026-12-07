@@ -202,6 +202,7 @@ impl DemagogApp {
         self.search.reset();
         self.splitter = splitter::SplitterState::default();
         self.batch = batch::BatchState::default();
+        self.sync_batch_settings();
         for dictionary in &mut self.dictionaries {
             dictionary.meta.last_ms = None;
             dictionary.meta.last_replacements = None;
