@@ -95,8 +95,13 @@ pub fn save_to_path(snapshot: &RecoverySnapshot, path: &Path) -> AppResult<()> {
     let json = serde_json::to_string_pretty(snapshot)
         .map_err(|error| AppError::serialization(error.to_string()))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)
+    let mut file = std::fs::File::create(&tmp)
         .map_err(|error| AppError::io(format!("{}: {error}", tmp.display())))?;
+    std::io::Write::write_all(&mut file, json.as_bytes())
+        .map_err(|error| AppError::io(format!("{}: {error}", tmp.display())))?;
+    file.sync_all()
+        .map_err(|error| AppError::io(format!("{}: {error}", tmp.display())))?;
+    drop(file);
     std::fs::rename(&tmp, path)
         .map_err(|error| AppError::io(format!("{}: {error}", path.display())))
 }

@@ -106,7 +106,13 @@ pub fn save_to_path(settings: &AppSettings, path: &Path) -> AppResult<()> {
     let json = serde_json::to_string_pretty(settings)
         .map_err(|err| AppError::serialization(err.to_string()))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|err| AppError::io(format!("{}: {err}", tmp.display())))?;
+    let mut file = std::fs::File::create(&tmp)
+        .map_err(|err| AppError::io(format!("{}: {err}", tmp.display())))?;
+    std::io::Write::write_all(&mut file, json.as_bytes())
+        .map_err(|err| AppError::io(format!("{}: {err}", tmp.display())))?;
+    file.sync_all()
+        .map_err(|err| AppError::io(format!("{}: {err}", tmp.display())))?;
+    drop(file);
     std::fs::rename(&tmp, path).map_err(|err| AppError::io(format!("{}: {err}", path.display())))
 }
 
