@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -190,7 +191,7 @@ fn process_one(
     };
     if options.export_txt {
         let target = unique_target(&target_dir, &format!("{stem}.txt"), options.overwrite, used);
-        std::fs::write(&target, &result.processed_text)
+        write_output(&target, &result.processed_text, options.overwrite)
             .map_err(|e| AppError::io(format!("Не удалось записать {}: {e}", target.display())))?;
         outputs.txt = Some(target);
     }
@@ -209,11 +210,29 @@ fn process_one(
         };
         let json = serde_json::to_string_pretty(&payload)
             .map_err(|e| AppError::serialization(e.to_string()))?;
-        std::fs::write(&target, json)
+        write_output(&target, &json, options.overwrite)
             .map_err(|e| AppError::io(format!("Не удалось записать {}: {e}", target.display())))?;
         outputs.json = Some(target);
     }
     Ok(outputs)
+}
+
+/// Writes an output file without truncating an existing one when overwrite is
+/// off: `unique_target`'s existence check is racy against other writers.
+fn write_output(target: &Path, contents: &str, overwrite: bool) -> std::io::Result<()> {
+    if overwrite {
+        return std::fs::write(target, contents);
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    if let Err(error) = file.write_all(contents.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(target);
+        return Err(error);
+    }
+    Ok(())
 }
 
 // Утилиты именования живут в нейтральном `io::paths`; ре-экспорт для совместимости.
@@ -1379,6 +1398,22 @@ mod tests {
             std::fs::read_to_string(input.join("alpha (2).txt")).unwrap(),
             "Глава первая.\nТекст."
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_overwrite_output_never_truncates_an_existing_file() {
+        let root = temp_dir("no-truncate");
+        let target = root.join("book.txt");
+        std::fs::write(&target, "старый текст").unwrap();
+
+        let error = write_output(&target, "новый текст", false).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "старый текст");
+
+        write_output(&target, "новый текст", true).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "новый текст");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
