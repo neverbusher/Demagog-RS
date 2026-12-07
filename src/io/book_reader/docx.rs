@@ -121,6 +121,9 @@ impl DocumentReader for DocxDocumentReader {
                     Ok(unescaped) => out.push_str(&unescaped),
                     Err(_) => out.push_str(&String::from_utf8_lossy(&t)),
                 },
+                Ok(Event::CData(t)) if in_text && fallback_depth == 0 => {
+                    out.push_str(&String::from_utf8_lossy(t.as_ref()));
+                }
                 Ok(Event::Eof) => break,
                 Err(e) => {
                     return Err(AppError::xml(format!("Ошибка разбора document.xml: {e}")));

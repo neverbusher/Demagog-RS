@@ -158,38 +158,25 @@ pub(super) fn extract_xml_paragraphs(
             }
             Ok(Event::Text(t)) if skip_depth == 0 && in_body => {
                 let decoded = decode_xml_entities(&t);
-                let core = decoded.trim();
-                let has_leading = decoded.len() != decoded.trim_start().len();
-                let has_trailing = decoded.len() != decoded.trim_end().len();
-                if core.is_empty() {
-                    if !out.is_empty() && !out.chars().last().is_some_and(char::is_whitespace) {
-                        pending_space = true;
-                    }
-                    continue;
-                }
-                if (pending_space || has_leading)
-                    && !out.is_empty()
-                    && !out.chars().last().is_some_and(char::is_whitespace)
-                {
-                    pending_space = true;
-                }
-                if pending_space {
-                    out.push(' ');
-                    if heading_active {
-                        heading_title.push(' ');
-                    }
-                    pending_space = false;
-                }
-                if heading_active {
-                    if heading_offset.is_none() {
-                        heading_offset = Some(out.len());
-                    }
-                    heading_title.push_str(core);
-                }
-                out.push_str(core);
-                if has_trailing {
-                    pending_space = true;
-                }
+                push_xml_text(
+                    &mut out,
+                    &decoded,
+                    &mut pending_space,
+                    heading_active,
+                    &mut heading_offset,
+                    &mut heading_title,
+                );
+            }
+            Ok(Event::CData(t)) if skip_depth == 0 && in_body => {
+                let decoded = String::from_utf8_lossy(t.as_ref());
+                push_xml_text(
+                    &mut out,
+                    &decoded,
+                    &mut pending_space,
+                    heading_active,
+                    &mut heading_offset,
+                    &mut heading_title,
+                );
             }
             Ok(Event::Eof) => break,
             Err(e) => return Err(AppError::xml(format!("Ошибка разбора XML: {e}"))),
@@ -204,6 +191,50 @@ pub(super) fn extract_xml_paragraphs(
         }
     }
     Ok(out.trim().to_string())
+}
+
+/// Appends one text-like XML node (text or CDATA) with the same whitespace and
+/// heading bookkeeping for both event kinds.
+fn push_xml_text(
+    out: &mut String,
+    decoded: &str,
+    pending_space: &mut bool,
+    heading_active: bool,
+    heading_offset: &mut Option<usize>,
+    heading_title: &mut String,
+) {
+    let core = decoded.trim();
+    let has_leading = decoded.len() != decoded.trim_start().len();
+    let has_trailing = decoded.len() != decoded.trim_end().len();
+    if core.is_empty() {
+        if !out.is_empty() && !out.chars().last().is_some_and(char::is_whitespace) {
+            *pending_space = true;
+        }
+        return;
+    }
+    if (*pending_space || has_leading)
+        && !out.is_empty()
+        && !out.chars().last().is_some_and(char::is_whitespace)
+    {
+        *pending_space = true;
+    }
+    if *pending_space {
+        out.push(' ');
+        if heading_active {
+            heading_title.push(' ');
+        }
+        *pending_space = false;
+    }
+    if heading_active {
+        if heading_offset.is_none() {
+            *heading_offset = Some(out.len());
+        }
+        heading_title.push_str(core);
+    }
+    out.push_str(core);
+    if has_trailing {
+        *pending_space = true;
+    }
 }
 
 fn decode_xml_entities(text: &quick_xml::events::BytesText<'_>) -> String {
@@ -443,5 +474,12 @@ mod tests {
             xml_element_text("<package><metadata></metadata></package>", b"title"),
             None
         );
+    }
+
+    #[test]
+    fn cdata_text_is_preserved_in_book_text() {
+        let xml = "<html><body><p>До<![CDATA[внутри]]>после</p></body></html>";
+        let text = extract_xml_paragraphs(xml, &["p"], &[], None, None).expect("well-formed XML");
+        assert_eq!(text, "Довнутрипосле");
     }
 }
