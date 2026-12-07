@@ -27,7 +27,7 @@ fn sanitize_regex_escapes(input: &str) -> String {
                     // Valid regex escapes and metacharacters
                     '\\' | 'b' | 'B' | 'd' | 'D' | 's' | 'S' | 'w' | 'W' | 'n' | 'r' | 't'
                     | 'a' | 'f' | 'v' | 'x' | 'u' | 'p' | 'P' | '.' | '+' | '*' | '?' | '('
-                    | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '-' => {
+                    | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '-' | 'A' | 'z' => {
                         out.push('\\');
                         if let Some(escaped) = chars.next() {
                             out.push(escaped);
@@ -125,5 +125,11 @@ mod tests {
         let (pattern, case_sensitive) = normalize_rex_pattern("@Слово");
         assert_eq!(pattern, "Слово");
         assert!(case_sensitive);
+    }
+
+    #[test]
+    fn keeps_regex_anchor_escapes() {
+        assert_eq!(normalize_rex_pattern(r"\Aслово").0, r"\Aслово");
+        assert_eq!(normalize_rex_pattern(r"слово\z").0, r"слово\z");
     }
 }
