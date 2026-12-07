@@ -590,12 +590,12 @@ impl DicProcessor {
         }
 
         let lower = word.to_lowercase();
-        if !already_stressed && let Some(rhs) = self.exact_ci.get(&lower) {
+        if let Some(rhs) = self.exact_ci.get(&lower) {
             let adapted = preserve_initial_capital(word, rhs);
             return Some((adapted, format!("{lower}={rhs}")));
         }
 
-        if (!self.prefix_cs.is_empty() || !self.prefix_ci.is_empty()) && !already_stressed {
+        if !self.prefix_cs.is_empty() || !self.prefix_ci.is_empty() {
             let char_indices: Vec<(usize, char)> = word.char_indices().collect();
             let total_chars = char_indices.len();
             if total_chars >= self.min_prefix_chars {
@@ -609,12 +609,16 @@ impl DicProcessor {
                     let stem = &word[..byte_end];
                     let suffix = &word[byte_end..];
 
-                    if let Some(rhs_stem) = self.prefix_cs.get(stem) {
+                    if let Some(rhs_stem) = self.prefix_cs.get(stem)
+                        && (!already_stressed || stem.contains('+'))
+                    {
                         let full = format!("{rhs_stem}{suffix}");
                         return Some((full, format!("${stem}*={rhs_stem}")));
                     }
                     let stem_lower = stem.to_lowercase();
-                    if let Some(rhs_stem) = self.prefix_ci.get(&stem_lower) {
+                    if let Some(rhs_stem) = self.prefix_ci.get(&stem_lower)
+                        && (!already_stressed || stem_lower.contains('+'))
+                    {
                         let adapted_stem = preserve_initial_capital(stem, rhs_stem);
                         let full = format!("{adapted_stem}{suffix}");
                         return Some((full, format!("{stem_lower}*={rhs_stem}")));
@@ -1260,5 +1264,17 @@ mod tests {
         let processor =
             DicProcessor::compile("t.dic".to_string(), "н+ачала бить=начал+а бить\n", "UTF-8");
         assert_eq!(processor.process("н+ачала бить", false).text, "начал+а бить");
+    }
+
+    #[test]
+    fn stressed_keys_apply_to_already_stressed_words() {
+        let exact = DicProcessor::compile("t.dic".to_string(), "ар+елл=Ар+елл\n", "UTF-8");
+        assert_eq!(exact.process("ар+елл", false).text, "Ар+елл");
+
+        let prefix = DicProcessor::compile("t.dic".to_string(), "ар+*=Ар+\n", "UTF-8");
+        assert_eq!(prefix.process("ар+елл", false).text, "Ар+елл");
+
+        let unstressed = DicProcessor::compile("t.dic".to_string(), "ар*=Ар\n", "UTF-8");
+        assert_eq!(unstressed.process("ар+елл", false).text, "ар+елл");
     }
 }
