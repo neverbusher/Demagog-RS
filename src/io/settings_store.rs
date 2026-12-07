@@ -42,10 +42,14 @@ pub fn load_from_path(path: &Path, default_dic_folder: PathBuf) -> (AppSettings,
         }
         Err(error) => {
             let backup = path.with_extension("json.corrupt");
-            let backup_note = match std::fs::copy(path, &backup) {
-                Ok(_) => format!("Сохранена копия: {}", backup.display()),
-                Err(copy_error) => format!(
-                    "Не удалось сохранить копию {}: {copy_error}",
+            // Move rather than copy: the file is already unusable, and a rename
+            // still succeeds when the disk is full or the original is locked
+            // against reads. It also means the next save cannot overwrite the
+            // only recoverable copy.
+            let backup_note = match std::fs::rename(path, &backup) {
+                Ok(()) => format!("Файл сохранён как {}", backup.display()),
+                Err(rename_error) => format!(
+                    "Не удалось сохранить копию {}: {rename_error}",
                     backup.display()
                 ),
             };
@@ -67,10 +71,7 @@ fn fallback(default_dic_folder: PathBuf) -> AppSettings {
     }
 }
 
-fn apply_dic_folder(
-    settings: &mut AppSettings,
-    default_dic_folder: PathBuf,
-) -> Option<AppError> {
+fn apply_dic_folder(settings: &mut AppSettings, default_dic_folder: PathBuf) -> Option<AppError> {
     let is_old_demagog = settings
         .dic_folder
         .to_string_lossy()
@@ -215,7 +216,7 @@ mod tests {
             &warning,
             FailureKind::InvalidData,
             &format!(
-                "Не удалось прочитать настройки {}: key must be a string at line 1 column 2. Сохранена копия: {}",
+                "Не удалось прочитать настройки {}: key must be a string at line 1 column 2. Файл сохранён как {}",
                 path.display(),
                 backup.display()
             ),
@@ -237,8 +238,8 @@ mod tests {
         let backup = path.with_extension("json.corrupt");
         std::fs::write(&path, b"{not valid json").expect("write corrupt settings");
         std::fs::create_dir(&backup).expect("create blocking backup directory");
-        let copy_error =
-            std::fs::copy(&path, &backup).expect_err("copying onto a directory must fail");
+        let rename_error =
+            std::fs::rename(&path, &backup).expect_err("renaming onto a directory must fail");
 
         let (settings, warning) = load_from_path(&path, dir.join("missing-dic-folder"));
         assert_eq!(settings.theme(), ThemeMode::Dark);
@@ -247,7 +248,7 @@ mod tests {
             &warning,
             FailureKind::InvalidData,
             &format!(
-                "Не удалось прочитать настройки {}: key must be a string at line 1 column 2. Не удалось сохранить копию {}: {copy_error}",
+                "Не удалось прочитать настройки {}: key must be a string at line 1 column 2. Не удалось сохранить копию {}: {rename_error}",
                 path.display(),
                 backup.display()
             ),
