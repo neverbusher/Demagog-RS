@@ -76,6 +76,15 @@ pub(super) struct WorkerState {
     pub(super) cancel_flag: Option<Arc<AtomicBool>>,
     pub(super) split_confirm_tx: Option<Sender<bool>>,
     pub(super) dic_load_errors: Vec<String>,
+    pub(super) join_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WorkerState {
+    /// Starts the single long-running worker and keeps its handle so shutdown
+    /// can cancel and join it instead of killing it mid-write.
+    pub(super) fn spawn(&mut self, work: impl FnOnce() + Send + 'static) {
+        self.join_handle = Some(std::thread::spawn(work));
+    }
 }
 
 type PendingStatus = Option<(StatusLevel, String)>;
@@ -164,7 +173,7 @@ impl DemagogApp {
         self.worker.cancel_flag = Some(Arc::clone(&cancel));
         let (tx, rx) = mpsc::channel();
         self.worker.rx = Some(rx);
-        std::thread::spawn(move || {
+        self.worker.spawn(move || {
             let books = super::batch::collect_books_recursive_with_cancel(
                 &dir,
                 exclude.as_deref(),

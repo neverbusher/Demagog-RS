@@ -450,7 +450,7 @@ impl DemagogApp {
         let (tx, rx) = mpsc::channel();
         self.worker.rx = Some(rx);
 
-        std::thread::spawn(move || {
+        self.worker.spawn(move || {
             let (btx, brx) = mpsc::channel();
             let tx_forward = tx.clone();
             let ctx_forward = ctx.clone();

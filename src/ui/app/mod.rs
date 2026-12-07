@@ -232,7 +232,7 @@ impl DemagogApp {
         let (tx, rx) = mpsc::channel();
         self.worker.rx = Some(rx);
 
-        std::thread::spawn(move || {
+        self.worker.spawn(move || {
             let start = Instant::now();
             let result = load_dictionaries_parallel_with_cancel(&folder, Some(cancel.as_ref()));
             match classify_worker_result(result, Some(cancel.as_ref())) {
@@ -275,7 +275,7 @@ impl DemagogApp {
         self.worker.cancel_flag = Some(Arc::clone(&cancel));
         let (tx, rx) = mpsc::channel();
         self.worker.rx = Some(rx);
-        std::thread::spawn(move || {
+        self.worker.spawn(move || {
             let result = dictionary_check::run_check_with_cancel(&folder, Some(cancel.as_ref()));
             match classify_worker_result(result, Some(cancel.as_ref())) {
                 WorkerOutcome::Cancelled => {
@@ -530,7 +530,7 @@ impl DemagogApp {
         let (tx, rx) = mpsc::channel();
         self.worker.rx = Some(rx);
 
-        std::thread::spawn(move || {
+        self.worker.spawn(move || {
             let (ptx, prx) = mpsc::channel();
             let tx_forward = tx.clone();
             let ctx_forward = ctx.clone();
@@ -616,7 +616,7 @@ impl DemagogApp {
         self.worker.cancel_flag = Some(Arc::clone(&cancel));
         let (tx, rx) = mpsc::channel();
         self.worker.rx = Some(rx);
-        std::thread::spawn(move || {
+        self.worker.spawn(move || {
             let reader = CompositeBookReader::new();
             let result = reader.read_document_with_cancel(&path, Some(cancel.as_ref()));
             match classify_worker_result(result, Some(cancel.as_ref())) {
@@ -1382,6 +1382,7 @@ impl DemagogApp {
     }
 
     pub(crate) fn shutdown(&mut self) {
+        self.cancel_and_join_worker();
         if !self.view.discard_unsaved_on_exit {
             self.preserve_unsaved_work();
         }
@@ -1391,6 +1392,19 @@ impl DemagogApp {
         // The process is exiting, so skip the destructor walk and let the OS
         // reclaim the heap during normal backend teardown.
         std::mem::forget(std::mem::take(&mut self.dictionaries));
+    }
+
+    /// Requests cancellation and waits for the running worker, so an export
+    /// cannot be killed halfway through a write when the window closes.
+    fn cancel_and_join_worker(&mut self) {
+        if let Some(cancel) = self.worker.cancel_flag.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        // A split worker may be blocked waiting for the large-export answer.
+        self.worker.split_confirm_tx.take();
+        if let Some(handle) = self.worker.join_handle.take() {
+            let _ = handle.join();
+        }
     }
 
     /// Writes the unsaved editor state before an exit that never reached the

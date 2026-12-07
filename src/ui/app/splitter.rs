@@ -465,7 +465,7 @@ impl DemagogApp {
         self.worker.cancel_flag = Some(Arc::clone(&cancel));
         let (tx, rx) = mpsc::channel();
         self.worker.rx = Some(rx);
-        std::thread::spawn(move || {
+        self.worker.spawn(move || {
             let result =
                 book_splitter::split_book_with_cancel(&text, &headings, &config, Some(&cancel));
             let message = match classify_worker_result(result, Some(cancel.as_ref())) {
@@ -515,7 +515,7 @@ impl DemagogApp {
         self.worker.rx = Some(rx);
         let (confirm_tx, confirm_rx) = mpsc::channel();
         self.worker.split_confirm_tx = Some(confirm_tx);
-        std::thread::spawn(move || {
+        self.worker.spawn(move || {
             let confirm_tx = tx.clone();
             let confirm = move |parts: usize| {
                 if confirm_tx

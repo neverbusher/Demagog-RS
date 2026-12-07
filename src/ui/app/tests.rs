@@ -3217,3 +3217,27 @@ fn cancelled_folder_scan_adds_nothing() {
     assert!(!app.worker.is_busy);
     assert_eq!(app.view.status_line, "Сканирование папки отменено");
 }
+
+#[test]
+fn joining_the_worker_requests_cancellation_and_waits() {
+    let mut app = ui_test_app("", "", Vec::new());
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    app.worker.cancel_flag = Some(cancel.clone());
+    let worker_cancel = cancel.clone();
+    let worker_finished = finished.clone();
+    let handle = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker_cancel.load(Ordering::Relaxed) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        worker_finished.store(true, Ordering::Relaxed);
+    });
+    app.worker.join_handle = Some(handle);
+
+    app.cancel_and_join_worker();
+
+    assert!(finished.load(Ordering::Relaxed));
+    assert!(app.worker.cancel_flag.is_none());
+    assert!(app.worker.join_handle.is_none());
+}

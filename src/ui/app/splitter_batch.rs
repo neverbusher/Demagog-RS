@@ -269,7 +269,7 @@ impl DemagogApp {
         let (confirm_tx, confirm_rx) = mpsc::channel();
         self.worker.split_confirm_tx = Some(confirm_tx);
 
-        std::thread::spawn(move || {
+        self.worker.spawn(move || {
             let (btx, brx) = mpsc::channel();
             let tx_forward = tx.clone();
             let ctx_forward = ctx.clone();
