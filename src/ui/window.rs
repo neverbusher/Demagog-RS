@@ -266,16 +266,11 @@ pub(crate) fn apply_window_icon() -> bool {
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
     unsafe {
-        // WM_SETICON returns the previously installed icon; destroy it so
-        // repeated applications (e.g. after a failed attempt) do not leak.
-        let prev_small = SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small as isize);
-        let prev_big = SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big as isize);
-        if prev_small != 0 {
-            DestroyIcon(prev_small as Hicon);
-        }
-        if prev_big != 0 {
-            DestroyIcon(prev_big as Hicon);
-        }
+        // winit owns the previously installed HICONs (its RaiiIcon destroys
+        // them on window teardown); destroying them here would double-free the
+        // handles. Our new icons live until the process exits.
+        let _ = SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small as isize);
+        let _ = SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big as isize);
     }
     true
 }
