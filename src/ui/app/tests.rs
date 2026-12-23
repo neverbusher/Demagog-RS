@@ -458,6 +458,50 @@ fn reset_settings_keeps_folder_and_restores_defaults() {
     assert!(reset.disabled_dictionaries.is_empty());
 }
 
+#[test]
+fn resetting_settings_syncs_batch_state_back_to_defaults() {
+    let mut app = ui_test_app("", "", Vec::new());
+    app.settings.dic_folder = PathBuf::from(r"F:\custom\dic");
+    app.settings.ui_font_size = 24.0;
+    app.batch.open = true;
+    app.batch.export_txt = false;
+    app.batch.overwrite = false;
+    app.batch.output_dir = Some(PathBuf::from("out"));
+    app.batch.items.push(batch::BatchItem {
+        path: PathBuf::from("book.txt"),
+        base_dir: PathBuf::from("."),
+        status: batch::BatchItemStatus::Queued,
+    });
+    app.sync_batch_settings();
+
+    app.reset_settings_to_defaults();
+
+    assert_eq!(app.settings.dic_folder, PathBuf::from(r"F:\custom\dic"));
+    assert_eq!(
+        app.settings.ui_font_size,
+        AppSettings::default().ui_font_size
+    );
+    assert!(
+        app.batch.open,
+        "settings reset must not close the batch window"
+    );
+    assert!(app.batch.items.is_empty());
+    assert!(app.batch.export_txt);
+    assert!(app.batch.export_chunks);
+    assert!(app.batch.overwrite);
+    assert!(app.batch.output_dir.is_none());
+    assert!(app.settings.batch.queue.is_empty());
+    assert!(app.settings.batch.export_txt);
+    assert!(app.settings.batch.overwrite);
+    assert!(app.settings.batch.output_dir.is_none());
+
+    app.sync_batch_settings();
+    assert!(
+        app.settings.batch.queue.is_empty(),
+        "a later batch edit must not resurrect the reset queue"
+    );
+}
+
 fn ui_test_app(raw_text: &str, processed_text: &str, chunks: Vec<String>) -> DemagogApp {
     let document = BookDocument {
         title: "Тестовая книга".to_string(),

@@ -6,8 +6,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::domain::{
-    AppSettings, BookDocument, BookHeading, ChunkConfig, ChunksExportPayload, DictionaryMeta,
-    DictionaryTag, PipelineProgress, PipelineReport, StressFormat, ThemeMode,
+    AppSettings, BookDocument, BookHeading, CHUNK_MAX_CHARS_MAX, CHUNK_MAX_CHARS_MIN, ChunkConfig,
+    ChunksExportPayload, DictionaryMeta, DictionaryTag, EDITOR_FONT_SIZE_MAX, EDITOR_FONT_SIZE_MIN,
+    PipelineProgress, PipelineReport, SPLIT_MAX_CHARS_MAX, SPLIT_MAX_CHARS_MIN,
+    SPLIT_MIN_CHARS_MAX, SPLIT_MIN_CHARS_MIN, SPLIT_START_NUMBER_MAX, SPLIT_START_NUMBER_MIN,
+    StressFormat, ThemeMode, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN,
 };
 use crate::engine::loader::{DictionaryLoadReport, load_dictionaries_parallel_with_cancel};
 use crate::io::book_reader::{CompositeBookReader, SUPPORTED_BOOK_FORMATS, can_read_book};
@@ -208,6 +211,20 @@ impl DemagogApp {
             dictionary.meta.last_replacements = None;
         }
         self.set_status(StatusLevel::Success, "Состояние сброшено");
+    }
+
+    fn reset_settings_to_defaults(&mut self) {
+        self.settings = reset_settings_preserving_folder(&self.settings);
+        let batch_open = self.batch.open;
+        self.batch = batch::BatchState::default();
+        self.batch.open = batch_open;
+        for dictionary in &mut self.dictionaries {
+            dictionary.meta.enabled = true;
+        }
+        self.sync_disabled_dictionaries();
+        self.sync_batch_settings();
+        self.mark_result_stale();
+        self.splitter.stale = true;
     }
 
     fn reload_dictionaries_async(&mut self, ctx: egui::Context) {

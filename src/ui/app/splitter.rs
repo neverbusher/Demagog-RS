@@ -267,7 +267,7 @@ impl DemagogApp {
                             .add(
                                 egui::Slider::new(
                                     &mut self.settings.split.max_chars,
-                                    1_000..=500_000,
+                                    SPLIT_MAX_CHARS_MIN..=SPLIT_MAX_CHARS_MAX,
                                 )
                                 .step_by(1000.0)
                                 .text("символов"),
@@ -328,8 +328,11 @@ impl DemagogApp {
                     let min_label = ui.label("Мин. размер части (0 = выкл):");
                     changed |= ui
                         .add(
-                            egui::Slider::new(&mut self.settings.split.min_chars, 0..=10_000)
-                                .step_by(100.0),
+                            egui::Slider::new(
+                                &mut self.settings.split.min_chars,
+                                SPLIT_MIN_CHARS_MIN..=SPLIT_MIN_CHARS_MAX,
+                            )
+                            .step_by(100.0),
                         )
                         .labelled_by(min_label.id)
                         .changed();
@@ -361,7 +364,7 @@ impl DemagogApp {
                     changed |= ui
                         .add(egui::Slider::new(
                             &mut self.settings.split.start_number,
-                            1..=999,
+                            SPLIT_START_NUMBER_MIN..=SPLIT_START_NUMBER_MAX,
                         ))
                         .labelled_by(start_label.id)
                         .changed();

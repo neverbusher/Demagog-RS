@@ -12,6 +12,19 @@ pub use dictionary::{
     DictionaryProfile, DictionaryPurpose, DictionaryStage, classify_dictionary, describe_dictionary,
 };
 
+pub const UI_FONT_SIZE_MIN: f32 = 12.0;
+pub const UI_FONT_SIZE_MAX: f32 = 28.0;
+pub const EDITOR_FONT_SIZE_MIN: f32 = 12.0;
+pub const EDITOR_FONT_SIZE_MAX: f32 = 36.0;
+pub const CHUNK_MAX_CHARS_MIN: usize = 150;
+pub const CHUNK_MAX_CHARS_MAX: usize = 3000;
+pub const SPLIT_MAX_CHARS_MIN: usize = 1_000;
+pub const SPLIT_MAX_CHARS_MAX: usize = 500_000;
+pub const SPLIT_MIN_CHARS_MIN: usize = 0;
+pub const SPLIT_MIN_CHARS_MAX: usize = 10_000;
+pub const SPLIT_START_NUMBER_MIN: usize = 1;
+pub const SPLIT_START_NUMBER_MAX: usize = 999;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeMode {
     #[default]
@@ -239,6 +252,16 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Default, Deserialize)]
+struct LegacyThemeSettings {
+    #[serde(default)]
+    theme: Option<ThemeMode>,
+    #[serde(default)]
+    dark_mode: Option<bool>,
+    #[serde(default)]
+    warm_mode: Option<bool>,
+}
+
 fn legacy_theme(dark_mode: Option<bool>, warm_mode: Option<bool>) -> Option<ThemeMode> {
     match (dark_mode, warm_mode) {
         (None, None) => None,
@@ -333,12 +356,7 @@ pub enum PipelineProgress {
 pub struct AppSettings {
     pub ui_font_size: f32,
     pub editor_font_size: f32,
-    #[serde(default)]
     pub theme: ThemeMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) dark_mode: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) warm_mode: Option<bool>,
     pub stress_format: StressFormat,
     pub chunk_config: ChunkConfig,
     #[serde(default)]
@@ -361,8 +379,6 @@ impl Default for AppSettings {
             ui_font_size: 16.0,
             editor_font_size: 19.0,
             theme: ThemeMode::Dark,
-            dark_mode: None,
-            warm_mode: None,
             stress_format: StressFormat::PlusBeforeVowel,
             chunk_config: ChunkConfig::default(),
             cleanup: TextCleanupConfig::default(),
@@ -390,10 +406,11 @@ impl AppSettings {
 
     pub(crate) fn from_json(bytes: &[u8]) -> Result<Self, serde_json::Error> {
         let mut settings = serde_json::from_slice::<Self>(bytes)?;
-        if let Some(theme) = legacy_theme(settings.dark_mode, settings.warm_mode) {
+        let legacy = serde_json::from_slice::<LegacyThemeSettings>(bytes).unwrap_or_default();
+        if legacy.theme.is_none()
+            && let Some(theme) = legacy_theme(legacy.dark_mode, legacy.warm_mode)
+        {
             settings.theme = theme;
-            settings.dark_mode = None;
-            settings.warm_mode = None;
         }
         for group in &mut settings.collapsed_dictionary_groups {
             if DictionaryTag::from_key(group).is_none()
@@ -402,11 +419,29 @@ impl AppSettings {
                 *group = tag.key().to_string();
             }
         }
-        settings.ui_font_size = settings.ui_font_size.clamp(12.0, 28.0);
-        settings.editor_font_size = settings.editor_font_size.clamp(12.0, 36.0);
-        settings.split.max_chars = settings.split.max_chars.clamp(1_000, 500_000);
-        settings.split.min_chars = settings.split.min_chars.min(100_000);
-        settings.split.start_number = settings.split.start_number.clamp(1, 999);
+        settings.ui_font_size = settings
+            .ui_font_size
+            .clamp(UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX);
+        settings.editor_font_size = settings
+            .editor_font_size
+            .clamp(EDITOR_FONT_SIZE_MIN, EDITOR_FONT_SIZE_MAX);
+        settings.chunk_config.max_chars = settings
+            .chunk_config
+            .max_chars
+            .clamp(CHUNK_MAX_CHARS_MIN, CHUNK_MAX_CHARS_MAX);
+        settings.split.max_chars = settings
+            .split
+            .max_chars
+            .clamp(SPLIT_MAX_CHARS_MIN, SPLIT_MAX_CHARS_MAX);
+        settings.split.min_chars = settings
+            .split
+            .min_chars
+            .clamp(SPLIT_MIN_CHARS_MIN, SPLIT_MIN_CHARS_MAX)
+            .min(settings.split.max_chars);
+        settings.split.start_number = settings
+            .split
+            .start_number
+            .clamp(SPLIT_START_NUMBER_MIN, SPLIT_START_NUMBER_MAX);
         Ok(settings)
     }
 
@@ -615,8 +650,20 @@ mod tests {
             .expect("load legacy settings");
 
         assert_eq!(loaded.theme(), ThemeMode::Warm);
-        assert!(loaded.dark_mode.is_none());
-        assert!(loaded.warm_mode.is_none());
+    }
+
+    #[test]
+    fn explicit_theme_wins_over_stale_legacy_flags() {
+        let mut value =
+            serde_json::to_value(AppSettings::default()).expect("serialize default settings");
+        value["theme"] = serde_json::json!("Light");
+        value["dark_mode"] = serde_json::json!(true);
+        value["warm_mode"] = serde_json::json!(true);
+
+        let loaded = AppSettings::from_json(&serde_json::to_vec(&value).expect("mixed JSON"))
+            .expect("load mixed settings");
+
+        assert_eq!(loaded.theme(), ThemeMode::Light);
     }
 
     #[test]
@@ -746,9 +793,30 @@ mod tests {
         settings.split.min_chars = 200_000;
         let json = serde_json::to_string(&settings).unwrap();
         let restored = AppSettings::from_json(json.as_bytes()).unwrap();
-        assert_eq!(restored.split.max_chars, 1_000);
-        assert_eq!(restored.split.start_number, 1);
-        assert_eq!(restored.split.min_chars, 100_000);
+        assert_eq!(restored.split.max_chars, SPLIT_MAX_CHARS_MIN);
+        assert_eq!(restored.split.start_number, SPLIT_START_NUMBER_MIN);
+        assert_eq!(restored.split.min_chars, SPLIT_MAX_CHARS_MIN);
+
+        settings.split.max_chars = SPLIT_MAX_CHARS_MAX;
+        settings.split.min_chars = 200_000;
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored = AppSettings::from_json(json.as_bytes()).unwrap();
+        assert_eq!(restored.split.min_chars, SPLIT_MIN_CHARS_MAX);
+    }
+
+    #[test]
+    fn chunk_config_max_chars_is_clamped_on_load() {
+        let mut settings = AppSettings::default();
+
+        settings.chunk_config.max_chars = 0;
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored = AppSettings::from_json(json.as_bytes()).unwrap();
+        assert_eq!(restored.chunk_config.max_chars, CHUNK_MAX_CHARS_MIN);
+
+        settings.chunk_config.max_chars = usize::MAX;
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored = AppSettings::from_json(json.as_bytes()).unwrap();
+        assert_eq!(restored.chunk_config.max_chars, CHUNK_MAX_CHARS_MAX);
     }
 
     #[test]
@@ -759,7 +827,7 @@ mod tests {
 
         let restored = AppSettings::from_json(json.as_bytes()).unwrap();
 
-        assert_eq!(restored.split.start_number, 999);
+        assert_eq!(restored.split.start_number, SPLIT_START_NUMBER_MAX);
     }
 
     #[test]

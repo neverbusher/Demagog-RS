@@ -943,8 +943,11 @@ impl DemagogApp {
             let slider = ui
                 .add_enabled(
                     !self.worker.is_busy,
-                    egui::Slider::new(&mut self.settings.chunk_config.max_chars, 150..=3000)
-                        .step_by(50.0),
+                    egui::Slider::new(
+                        &mut self.settings.chunk_config.max_chars,
+                        CHUNK_MAX_CHARS_MIN..=CHUNK_MAX_CHARS_MAX,
+                    )
+                    .step_by(50.0),
                 )
                 .labelled_by(label.id);
             self.apply_chunk_config_change(ui, slider.changed());
@@ -1214,7 +1217,10 @@ impl DemagogApp {
                     let ui_label = ui.label("Размер шрифта интерфейса (UI):");
                     let ui_slider = ui
                         .add(
-                            egui::Slider::new(&mut self.settings.ui_font_size, 12.0..=28.0)
+                            egui::Slider::new(
+                                &mut self.settings.ui_font_size,
+                                UI_FONT_SIZE_MIN..=UI_FONT_SIZE_MAX,
+                            )
                                 .suffix(" пт"),
                         )
                         .labelled_by(ui_label.id);
@@ -1226,7 +1232,10 @@ impl DemagogApp {
                     let editor_label = ui.label("Размер шрифта текста книги / чанков:");
                     let editor_slider = ui
                         .add(
-                            egui::Slider::new(&mut self.settings.editor_font_size, 12.0..=36.0)
+                            egui::Slider::new(
+                                &mut self.settings.editor_font_size,
+                                EDITOR_FONT_SIZE_MIN..=EDITOR_FONT_SIZE_MAX,
+                            )
                                 .suffix(" пт"),
                         )
                         .labelled_by(editor_label.id);
@@ -1239,7 +1248,10 @@ impl DemagogApp {
                     let chunk_response = ui
                         .add_enabled(
                             !self.worker.is_busy,
-                            egui::Slider::new(&mut self.settings.chunk_config.max_chars, 150..=3000)
+                            egui::Slider::new(
+                                &mut self.settings.chunk_config.max_chars,
+                                CHUNK_MAX_CHARS_MIN..=CHUNK_MAX_CHARS_MAX,
+                            )
                                 .step_by(50.0)
                                 .suffix(" симв."),
                         )
@@ -1342,14 +1354,8 @@ impl DemagogApp {
                     "Сбросить настройки интерфейса и обработки?\nТекст останется, выбор словарей вернётся к стандартному.",
                 )
             {
-                self.settings = reset_settings_preserving_folder(&self.settings);
-                for d in &mut self.dictionaries {
-                    d.meta.enabled = true;
-                }
-                self.sync_disabled_dictionaries();
+                self.reset_settings_to_defaults();
                 self.save_settings();
-                self.mark_result_stale();
-                self.splitter.stale = true;
                 apply_style_settings(ctx, &self.settings);
                 self.set_status(StatusLevel::Success, "Настройки сброшены");
             }
